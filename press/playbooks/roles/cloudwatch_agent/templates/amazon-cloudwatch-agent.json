@@ -9,6 +9,7 @@
           {
             "file_path": "/home/frappe/benches/*/logs/monitor.json.log",
             "log_group_name": "/press/{{ server }}/frappe-monitor",
+            "publish_multi_logs": true,
             "timestamp_format": "%Y-%m-%d %H:%M:%S.%f",
             "timezone": "UTC",
             "retention_in_days": 30
