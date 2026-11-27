@@ -41,7 +41,7 @@
 
 			<AnalyticsCard title="Homepage Availability">
 				<SiteUptime
-					:data="$resources.analytics?.data?.homepage_uptime"
+					:data="homepageUptimeData"
 					:loading="$resources.analytics.loading"
 					class="h-[15.55rem] p-2 pb-3"
 				/>
@@ -438,25 +438,17 @@ export default {
 					timezone: localTimezone,
 					duration: this.duration
 				},
-				// Press Admin only, so never auto-fetched: see the watchers below
-				auto: false
+				// Press Admin only: never fetched for anyone else
+				auto: this.canViewInfrastructureHealth
 			};
 		}
 	},
-	watch: {
-		canViewInfrastructureHealth: {
-			immediate: true,
-			handler(canView) {
-				if (canView) this.$resources.infrastructureHealth.reload();
-			}
-		},
-		duration() {
-			if (this.canViewInfrastructureHealth) {
-				this.$resources.infrastructureHealth.reload();
-			}
-		}
-	},
 	computed: {
+		homepageUptimeData() {
+			// the Elasticsearch path returns [], which SiteUptime can't handle
+			let data = this.$resources.analytics.data?.homepage_uptime;
+			return data?.length ? data : undefined;
+		},
 		canViewInfrastructureHealth() {
 			return !!this.$resources.analytics.data?.can_view_infrastructure_health;
 		},
