@@ -10,7 +10,9 @@
 		</div>
 		<ErrorMessage
 			:message="
-				$resources.analytics.error || $resources.advancedAnalytics.error
+				$resources.analytics.error ||
+				$resources.advancedAnalytics.error ||
+				$resources.infrastructureHealth.error
 			"
 		/>
 
@@ -32,6 +34,14 @@
 			<AnalyticsCard title="Uptime">
 				<SiteUptime
 					:data="$resources.analytics?.data?.uptime"
+					:loading="$resources.analytics.loading"
+					class="h-[15.55rem] p-2 pb-3"
+				/>
+			</AnalyticsCard>
+
+			<AnalyticsCard title="Homepage Availability">
+				<SiteUptime
+					:data="$resources.analytics?.data?.homepage_uptime"
 					:loading="$resources.analytics.loading"
 					class="h-[15.55rem] p-2 pb-3"
 				/>
@@ -73,6 +83,136 @@
 				/>
 			</AnalyticsCard>
 		</div>
+
+		<template v-if="canViewInfrastructureHealth">
+			<h2 class="!mt-6 text-lg font-semibold">Infrastructure</h2>
+			<div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+				<AnalyticsCard title="App Server CPU">
+					<LineChart
+						type="time"
+						title="App Server CPU"
+						:key="serverCpuData"
+						:data="serverCpuData"
+						unit="%"
+						:chartTheme="[$theme.colors.blue[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="App Server Memory">
+					<LineChart
+						type="time"
+						title="App Server Memory"
+						:key="serverMemoryData"
+						:data="serverMemoryData"
+						unit="%"
+						:chartTheme="[$theme.colors.purple[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="App Server Disk">
+					<LineChart
+						type="time"
+						title="App Server Disk"
+						:key="serverDiskData"
+						:data="serverDiskData"
+						unit="%"
+						:chartTheme="[$theme.colors.yellow[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="Database CPU">
+					<LineChart
+						type="time"
+						title="Database CPU"
+						:key="dbCpuData"
+						:data="dbCpuData"
+						unit="%"
+						:chartTheme="[$theme.colors.red[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="Database Connections">
+					<LineChart
+						type="time"
+						title="Database Connections"
+						:key="dbConnectionsData"
+						:data="dbConnectionsData"
+						unit="connections"
+						:chartTheme="[$theme.colors.teal[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="Database IOPS">
+					<LineChart
+						type="time"
+						title="Database IOPS"
+						:key="dbIopsData"
+						:data="dbIopsData"
+						unit="IOPS"
+						:chartTheme="[$theme.colors.green[500], $theme.colors.orange[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="Database Free Storage">
+					<LineChart
+						type="time"
+						title="Database Free Storage"
+						:key="dbFreeStorageData"
+						:data="dbFreeStorageData"
+						unit="GB"
+						:chartTheme="[$theme.colors.cyan[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard class="sm:col-span-2" title="Responses by Status">
+					<BarChart
+						title="Responses by Status"
+						:key="nginxStatusData"
+						:data="nginxStatusData"
+						unit="responses"
+						:chartTheme="nginxStatusColors"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+
+				<AnalyticsCard title="5xx Errors">
+					<LineChart
+						type="time"
+						title="5xx Errors"
+						:key="nginx5xxData"
+						:data="nginx5xxData"
+						unit="errors"
+						:chartTheme="[$theme.colors.red[500]]"
+						:loading="$resources.infrastructureHealth.loading"
+						:showCard="false"
+						class="h-[15.55rem] p-2 pb-3"
+					/>
+				</AnalyticsCard>
+			</div>
+		</template>
 
 		<div
 			class="!mt-6 flex w-fit cursor-pointer space-x-2"
@@ -288,9 +428,82 @@ export default {
 				},
 				auto: this.showAdvancedAnalytics
 			};
+		},
+		infrastructureHealth() {
+			const localTimezone = dayjs.tz.guess();
+			return {
+				url: 'press.api.analytics.get_infrastructure_health',
+				params: {
+					name: this.name,
+					timezone: localTimezone,
+					duration: this.duration
+				},
+				// Press Admin only, so never auto-fetched: see the watchers below
+				auto: false
+			};
+		}
+	},
+	watch: {
+		canViewInfrastructureHealth: {
+			immediate: true,
+			handler(canView) {
+				if (canView) this.$resources.infrastructureHealth.reload();
+			}
+		},
+		duration() {
+			if (this.canViewInfrastructureHealth) {
+				this.$resources.infrastructureHealth.reload();
+			}
 		}
 	},
 	computed: {
+		canViewInfrastructureHealth() {
+			return !!this.$resources.analytics.data?.can_view_infrastructure_health;
+		},
+		nginxStatusColors() {
+			return [
+				this.$theme.colors.green[500],
+				this.$theme.colors.blue[500],
+				this.$theme.colors.yellow[500],
+				this.$theme.colors.red[500]
+			];
+		},
+		serverCpuData() {
+			return this.infrastructureSeries('server_cpu', 100);
+		},
+		serverMemoryData() {
+			return this.infrastructureSeries('server_memory', 100);
+		},
+		serverDiskData() {
+			return this.infrastructureSeries('server_disk', 100);
+		},
+		dbCpuData() {
+			return this.infrastructureSeries('db_cpu', 100);
+		},
+		dbConnectionsData() {
+			return this.infrastructureSeries('db_connections');
+		},
+		dbIopsData() {
+			let read = this.toPoints('db_read_iops');
+			let write = this.toPoints('db_write_iops');
+			let datasets = [];
+			if (read.length) datasets.push({ name: 'Read', dataset: read });
+			if (write.length) datasets.push({ name: 'Write', dataset: write });
+			return { datasets };
+		},
+		dbFreeStorageData() {
+			// the API already reports this in GB
+			return this.infrastructureSeries('db_free_storage');
+		},
+		nginxStatusData() {
+			let status = this.$resources.infrastructureHealth.data?.nginx_status;
+			if (!status?.datasets?.length) return;
+
+			return status;
+		},
+		nginx5xxData() {
+			return this.infrastructureSeries('nginx_5xx');
+		},
 		requestChartColors() {
 			return [
 				this.$theme.colors.green[500],
@@ -427,6 +640,23 @@ export default {
 		}
 	},
 	methods: {
+		// [timestamp, value] pairs of a series, skipping missing (null) points
+		toPoints(key) {
+			let series = this.$resources.infrastructureHealth.data?.[key];
+			if (!Array.isArray(series)) return [];
+
+			return series
+				.filter(d => d.value !== null && d.value !== undefined)
+				.map(d => [+new Date(d.date), d.value]);
+		},
+		// Chart data for one series. Returns undefined (the chart shows "No data")
+		// when the series is missing, empty or all null.
+		infrastructureSeries(key, yMax) {
+			let points = this.toPoints(key);
+			if (!points.length) return;
+
+			return { datasets: [points], yMax };
+		},
 		toggleAdvancedAnalytics() {
 			this.showAdvancedAnalytics = !this.showAdvancedAnalytics;
 		}
