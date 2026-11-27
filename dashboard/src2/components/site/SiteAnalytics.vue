@@ -39,7 +39,7 @@
 				/>
 			</AnalyticsCard>
 
-			<AnalyticsCard title="Homepage Availability">
+			<AnalyticsCard v-if="usesCloudWatch" title="Homepage Availability">
 				<SiteUptime
 					:data="homepageUptimeData"
 					:loading="$resources.analytics.loading"
@@ -438,7 +438,7 @@ export default {
 					timezone: localTimezone,
 					duration: this.duration
 				},
-				// Press Admin only: never fetched for anyone else
+				// Press Admin on a CloudWatch site only: never fetched otherwise
 				auto: this.canViewInfrastructureHealth
 			};
 		}
@@ -449,8 +449,14 @@ export default {
 			let data = this.$resources.analytics.data?.homepage_uptime;
 			return data?.length ? data : undefined;
 		},
+		usesCloudWatch() {
+			return !!this.$resources.analytics.data?.uses_cloudwatch;
+		},
 		canViewInfrastructureHealth() {
-			return !!this.$resources.analytics.data?.can_view_infrastructure_health;
+			return (
+				this.usesCloudWatch &&
+				!!this.$resources.analytics.data?.can_view_infrastructure_health
+			);
 		},
 		nginxStatusColors() {
 			return [

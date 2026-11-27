@@ -45,6 +45,8 @@ ADVANCED_KEYS = {
 	"job_count",
 	"job_cpu_time",
 }
+# Added by press.api.analytics.get on both backends
+API_KEYS = ANALYTICS_KEYS | {"can_view_infrastructure_health", "uses_cloudwatch"}
 STACKED_KEYS = ADVANCED_KEYS - {"job_count", "job_cpu_time"}
 INSIGHTS_START_FAILED = "CloudWatch Insights query failed to start"
 METRICS_FAILED = "CloudWatch GetMetricData failed"
@@ -322,11 +324,33 @@ class TestAnalyticsRouting(FrappeTestCase):
 			result = analytics.get(site.name, TIMEZONE, "1h")
 			cw.assert_not_called()
 			self.assertEqual(result["homepage_uptime"], [])
+			self.assertIs(result["uses_cloudwatch"], False)
+			self.assertEqual(set(result), API_KEYS)
 
 			frappe.db.set_value("Server", server.name, "cloudwatch_agent_installed", 1)
 			result = analytics.get(site.name, TIMEZONE, "1h")
 			cw.assert_called_once_with(site.name, TIMEZONE, "1h")
 			self.assertEqual(result["cw"], 1)
+			self.assertIs(result["uses_cloudwatch"], True)
+
+	def test_get_keys_match_on_both_backends(self):
+		site, server = self._site()
+		with (
+			patch.object(analytics, "get_usage", return_value=[]),
+			patch.object(analytics, "get_uptime", return_value=[]),
+		):
+			es = analytics.get(site.name, TIMEZONE, "1h")
+		self.assertEqual(set(es), API_KEYS)
+
+		frappe.db.set_value("Server", server.name, "cloudwatch_agent_installed", 1)
+		self.addCleanup(frappe.cache().delete_value, f"cloudwatch:analytics:{site.name}:1h:{TIMEZONE}")
+		with (
+			patch(f"{MODULE}.get_context", side_effect=lambda name: _context()),
+			patch(f"{MODULE}.get_usage", return_value=[]),
+			patch(f"{MODULE}.get_uptime", return_value=[]),
+		):
+			cw = analytics.get(site.name, TIMEZONE, "1h")
+		self.assertEqual(set(cw), API_KEYS)
 
 	def test_can_view_flag_reflects_role(self):
 		site, server = self._site()

@@ -82,6 +82,7 @@ def get(name, timezone, duration="7d"):
 		return {
 			**dispatch.get_analytics(name, timezone, duration),
 			"can_view_infrastructure_health": can_view_infrastructure_health,
+			"uses_cloudwatch": True,
 		}
 
 	timespan, timegrain = DURATIONS[duration]
@@ -100,6 +101,7 @@ def get(name, timezone, duration="7d"):
 		"plan_limit": plan_limit,
 		"homepage_uptime": [],
 		"can_view_infrastructure_health": can_view_infrastructure_health,
+		"uses_cloudwatch": False,
 	}
 
 
