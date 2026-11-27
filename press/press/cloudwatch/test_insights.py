@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
@@ -99,6 +100,15 @@ class TestInsights(TestCase):
 
 	def test_quote_list_escapes(self, _log_error):
 		self.assertEqual(quote_list(["/a", 'x"y', "b\\c"]), '["/a", "x\\"y", "b\\\\c"]')
+
+	def test_quote_list_escapes_control_characters(self, _log_error):
+		value = 'SELECT *\nFROM `tabX`\tWHERE a = "b\\c"\r'
+		quoted = quote_list([value])
+		self.assertNotIn("\n", quoted)
+		self.assertNotIn("\r", quoted)
+		self.assertNotIn("\t", quoted)
+		# These escapes are JSON's, so a JSON decode reverses them exactly
+		self.assertEqual(json.loads(quoted), [value])
 
 	def test_errors_list_records_instead_of_logging(self, log_error):
 		logs = MagicMock()

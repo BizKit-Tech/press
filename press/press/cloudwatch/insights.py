@@ -142,7 +142,12 @@ def insights_bin(timegrain: int) -> int:
 
 
 def quote_list(values: list[str]) -> str:
+	"""Insights string-literal list. Backslashes are escaped first, so the escapes added after
+	(control characters, then double quotes) are not doubled."""
+
 	def quote(v: str) -> str:
-		return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+		v = v.replace("\\", "\\\\")
+		v = v.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+		return '"' + v.replace('"', '\\"') + '"'
 
 	return "[" + ", ".join(quote(v) for v in values) + "]"

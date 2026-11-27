@@ -35,6 +35,9 @@ PING_PATH = "/api/method/ping"
 # Insights regex (Java-style named groups). [\s\S] spans the multi-line statement.
 QUERY_TIME_PATTERN = r"Query_time: (?<query_time>[\d.]+)"
 STATEMENT_PATTERN = r"SET timestamp=\d+;\s*(?<query>\S[\s\S]*?)\s*$"
+# Slow queries are grouped on this many leading characters of the statement (as ``qkey``), so ten
+# keys in round 2's ``in [...]`` stay well inside the 10,000-character Insights query limit.
+SLOW_QUERY_KEY_LENGTH = 200
 
 
 def _quote(value: str) -> str:
@@ -111,8 +114,8 @@ def _stacked_top10(
 
 	Round 1 ranks groups by ``query_type``; round 2 fetches per-bin count and duration sum for
 	those groups. Datasets keep round-1 ranking order. ``count_expr`` and ``duration_expr``
-	choose the value source (slow logs pass their own). ``parse`` is an optional Insights
-	``parse`` clause run after the filter, to extract ``group_field`` from ``@message``.
+	choose the value source (slow logs pass their own). ``parse`` is optional Insights
+	``parse``/``fields`` stages run after the filter, to derive ``group_field`` from ``@message``.
 	Round 2 is skipped (empty shape, error recorded) if the request's deadline has already passed.
 	"""
 	pre = f" | {parse}" if parse else ""
@@ -228,12 +231,17 @@ def get_slow_logs(
 		f"@message like {_quote(f'User@Host: {res.database_name}[')}"
 		f" and @message not like {_quote('SQL_NO_CACHE')}"
 	)
-	parse = f"parse @message /{QUERY_TIME_PATTERN}/ | parse @message /{STATEMENT_PATTERN}/"
+	# The statement is grouped on a bounded key (multi-line statements keep their newlines;
+	# quote_list escapes them for round 2). The chart's ``path`` is that key.
+	parse = (
+		f"parse @message /{QUERY_TIME_PATTERN}/ | parse @message /{STATEMENT_PATTERN}/"
+		f" | fields substr(query, 0, {SLOW_QUERY_KEY_LENGTH}) as qkey"
+	)
 	chart = _stacked_top10(
 		ctx,
 		res.rds_slowquery_log_group,
 		filter_expr,
-		"query",
+		"qkey",
 		query_type,
 		start,
 		end,

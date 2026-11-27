@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Frappe and Contributors
 # See license.txt
 
+import json
 import re
 import time
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from press.press.cloudwatch.client import CloudWatchContext, SiteResources
 from press.press.cloudwatch.insights import build_labels
 from press.press.cloudwatch.site_analytics import (
 	QUERY_TIME_PATTERN,
+	SLOW_QUERY_KEY_LENGTH,
 	STATEMENT_PATTERN,
 	get_background_job_by_method,
 	get_request_by_,
@@ -162,34 +164,38 @@ class TestSlowLogs(TestCase):
 		run.assert_not_called()
 
 	def test_slow_logs_duration_seconds(self):
-		round1 = [{"query": "SELECT 1", "v": "3.5"}]
+		round1 = [{"qkey": "SELECT 1", "v": "3.5"}]
 		round2 = [
-			{"t": "2026-01-01 03:00:00.000", "query": "SELECT 1", "c": "1", "s": "1.5"},
-			{"t": "2026-01-01 03:30:00.000", "query": "SELECT 1", "c": "1", "s": "2.0"},
+			{"t": "2026-01-01 03:00:00.000", "qkey": "SELECT 1", "c": "1", "s": "1.5"},
+			{"t": "2026-01-01 03:30:00.000", "qkey": "SELECT 1", "c": "1", "s": "2.0"},
 		]
 		result, _ = self._run("duration", round1, round2)
 		self.assertEqual(result["datasets"][0]["path"], "SELECT 1")
 		self.assertEqual(result["datasets"][0]["values"][1], 3.5)
 
 	def test_slow_logs_filters_db_user(self):
-		round1 = [{"query": "SELECT 1", "v": "1"}]
-		round2 = [{"t": "2026-01-01 03:00:00.000", "query": "SELECT 1", "c": "1", "s": "1"}]
+		round1 = [{"qkey": "SELECT 1", "v": "1"}]
+		round2 = [{"t": "2026-01-01 03:00:00.000", "qkey": "SELECT 1", "c": "1", "s": "1"}]
 		_, run = self._run("count", round1, round2)
 		for call in run.call_args_list:
 			query = call.args[1][0].query
 			self.assertIn("User@Host: _abc123[", query)
 			self.assertIn("SQL_NO_CACHE", query)
 			self.assertIn("parse @message", query)
+			self.assertIn(f"fields substr(query, 0, {SLOW_QUERY_KEY_LENGTH}) as qkey", query)
 		self.assertEqual(run.call_args_list[0].args[1][0].log_group, "/aws/rds/instance/db1/slowquery")
+		self.assertIn("by qkey", run.call_args_list[0].args[1][0].query)
+		self.assertIn('filter qkey in ["SELECT 1"]', run.call_args_list[1].args[1][0].query)
+		self.assertIn(", qkey", run.call_args_list[1].args[1][0].query)
 
 	def test_slow_logs_normalize_merges(self):
 		round1 = [
-			{"query": "SELECT * FROM t WHERE a = 1", "v": "2"},
-			{"query": "SELECT * FROM t WHERE a = 2", "v": "1"},
+			{"qkey": "SELECT * FROM t WHERE a = 1", "v": "2"},
+			{"qkey": "SELECT * FROM t WHERE a = 2", "v": "1"},
 		]
 		round2 = [
-			{"t": "2026-01-01 03:00:00.000", "query": "SELECT * FROM t WHERE a = 1", "c": "2", "s": "1"},
-			{"t": "2026-01-01 03:00:00.000", "query": "SELECT * FROM t WHERE a = 2", "c": "1", "s": "1"},
+			{"t": "2026-01-01 03:00:00.000", "qkey": "SELECT * FROM t WHERE a = 1", "c": "2", "s": "1"},
+			{"t": "2026-01-01 03:00:00.000", "qkey": "SELECT * FROM t WHERE a = 2", "c": "1", "s": "1"},
 		]
 		result, _ = self._run("count", round1, round2, normalize=True)
 		self.assertEqual(len(result["datasets"]), 1)
@@ -205,6 +211,46 @@ class TestSlowLogs(TestCase):
 			py(STATEMENT_PATTERN).search(event)["query"].strip(),
 			"SELECT * FROM `tabSales Invoice` WHERE customer = 'X';",
 		)
+
+	def _simulated_insights(self, statements):
+		"""A run_queries stand-in that answers round 1 as Insights would: keys cut to the substr length."""
+		queries = []
+
+		def run(_logs, batch, **kwargs):
+			queries.append(batch[0].query)
+			if len(queries) == 1:
+				return [[{"qkey": stmt[:SLOW_QUERY_KEY_LENGTH], "v": "1"} for stmt in statements]]
+			return [[]]
+
+		return run, queries
+
+	def test_round2_query_within_insights_limit(self):
+		# Worst case for escaping: every character of the key doubles once quoted
+		statements = [f'SELECT "{i}"\n' + '"\\' * 1000 for i in range(10)]
+		self.assertTrue(all(len(stmt) >= 2000 for stmt in statements))
+		run, queries = self._simulated_insights(statements)
+		with patched_boundaries(), patch(f"{MODULE}.run_queries", side_effect=run):
+			get_slow_logs(make_rds_ctx(), "count", TZ, TIMESPAN, TIMEGRAIN)
+		self.assertEqual(len(queries), 2)
+		self.assertIn(f"substr(query, 0, {SLOW_QUERY_KEY_LENGTH}) as qkey", queries[0])
+		self.assertLess(len(queries[1]), 10_000)
+
+	def test_multiline_key_round_trips(self):
+		key = "SELECT name\nFROM `tabUser`\r\n\tWHERE email = \"a\\b\""
+		run, queries = self._simulated_insights([key])
+		with patched_boundaries(), patch(f"{MODULE}.run_queries", side_effect=run):
+			get_slow_logs(make_rds_ctx(), "count", TZ, TIMESPAN, TIMEGRAIN)
+		round2 = queries[1]
+		self.assertNotIn("\n", round2.split("| filter qkey in ")[1])
+		listing = round2[round2.index("qkey in [") + len("qkey in ") : round2.index("] | stats") + 1]
+		self.assertEqual(json.loads(listing), [key])
+
+	def test_dataset_path_is_the_key(self):
+		key = "SELECT * FROM `tabSales Invoice` WHERE customer = 'X';"
+		round1 = [{"qkey": key, "v": "1"}]
+		round2 = [{"t": "2026-01-01 03:00:00.000", "qkey": key, "c": "1", "s": "1"}]
+		result, _ = self._run("count", round1, round2)
+		self.assertEqual(result["datasets"][0]["path"], key)
 
 
 class TestSharedDeadline(TestCase):
