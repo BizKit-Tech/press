@@ -40,6 +40,11 @@ class CloudWatchContext:
 	cloudwatch: Any
 
 
+def resolve_region(cluster: str | None) -> str:
+	region = frappe.db.get_value("Cluster", cluster, "region") if cluster else None
+	return region or DEFAULT_REGION
+
+
 def _site_server(site: str) -> str:
 	return frappe.db.get_value("Site", site, "server")
 
@@ -69,10 +74,6 @@ def get_site_resources(site: str) -> SiteResources:
 	if not instance_id and server.virtual_machine:
 		instance_id = frappe.db.get_value("Virtual Machine", server.virtual_machine, "instance_id")
 
-	region = None
-	if server.cluster:
-		region = frappe.db.get_value("Cluster", server.cluster, "region")
-
 	domains = frappe.get_all("Site Domain", filters={"site": site}, pluck="domain", order_by="creation asc")
 	hosts = [site, *[domain for domain in domains if domain != site]]
 
@@ -93,7 +94,7 @@ def get_site_resources(site: str) -> SiteResources:
 	return SiteResources(
 		site=site,
 		server=server_name,
-		region=region or DEFAULT_REGION,
+		region=resolve_region(server.cluster),
 		instance_id=instance_id or None,
 		monitor_log_group=f"/press/{server_name}/frappe-monitor",
 		nginx_log_group=f"/press/{server_name}/nginx-access",
