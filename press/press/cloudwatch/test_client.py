@@ -29,6 +29,7 @@ from press.press.doctype.virtual_machine.test_virtual_machine import (
 
 @patch.object(AgentJob, "after_insert", new=Mock())
 @patch("press.press.doctype.site.site._change_dns_record", new=Mock())
+@patch("press.utils.dns._change_dns_record", new=Mock())
 @patch.object(BaseServer, "after_insert", new=Mock())
 class TestCloudWatchClient(FrappeTestCase):
 	def tearDown(self):
