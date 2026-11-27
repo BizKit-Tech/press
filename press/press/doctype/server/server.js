@@ -113,6 +113,12 @@ frappe.ui.form.on('Server', {
 			// 	!frm.doc.is_server_prepared,
 			// ],
 			[__('Setup Server'), 'setup_server', true, !frm.doc.is_server_setup],
+			[
+				__('Install CloudWatch Agent'),
+				'install_cloudwatch_agent',
+				true,
+				frm.doc.is_server_setup,
+			],
 			// [
 			// 	__('Add to Proxy'),
 			// 	'add_upstream_to_proxy',

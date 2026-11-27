@@ -144,6 +144,7 @@
   "default_ami",
   "column_break_agig",
   "aws_secret_access_key",
+  "cloudwatch_nginx_log_path",
   "hetzner_section",
   "hetzner_api_token",
   "twilio_section",
@@ -1073,6 +1074,12 @@
    "label": "AWS Secret Access Key"
   },
   {
+   "description": "Full path of the nginx timed access log on app servers, e.g. /var/log/nginx/timed.log. Leave empty to skip nginx shipping.",
+   "fieldname": "cloudwatch_nginx_log_path",
+   "fieldtype": "Data",
+   "label": "CloudWatch Nginx Log Path"
+  },
+  {
    "fieldname": "twilio_section",
    "fieldtype": "Section Break",
    "label": "Twilio"
@@ -1367,7 +1374,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-06-19 19:45:24.443315",
+ "modified": "2026-11-27 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Press",
  "name": "Press Settings",

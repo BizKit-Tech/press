@@ -1,0 +1,38 @@
+{
+  "agent": {
+    "run_as_user": "root"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/home/frappe/benches/*/logs/monitor.json.log",
+            "log_group_name": "/press/{{ server }}/frappe-monitor",
+            "retention_in_days": 30
+          }{% if nginx_timed_log_path %},
+          {
+            "file_path": "{{ nginx_timed_log_path }}",
+            "log_group_name": "/press/{{ server }}/nginx-access",
+            "retention_in_days": 30
+          }{% endif %}
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "append_dimensions": {
+      "InstanceId": "${aws:InstanceId}"
+    },
+    "aggregation_dimensions": [["InstanceId"]],
+    "metrics_collected": {
+      "mem": {
+        "measurement": ["mem_used_percent"]
+      },
+      "disk": {
+        "measurement": ["disk_used_percent"],
+        "resources": ["/"]
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+---
+- name: Wait for Connection
+  wait_for_connection:
+    timeout: 600
+
+- name: Set Architecture
+  set_fact:
+    arch: "{{'amd64' if (ansible_architecture == 'x86_64') else 'arm64'}}"
+
+- name: Download CloudWatch Agent Package
+  get_url:
+    url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/{{ arch }}/latest/amazon-cloudwatch-agent.deb"
+    dest: /tmp/amazon-cloudwatch-agent.deb
+    mode: 0644
+
+- name: Install CloudWatch Agent Package
+  apt:
+    deb: /tmp/amazon-cloudwatch-agent.deb
+
+- name: Create CloudWatch Agent Configuration
+  template:
+    src: amazon-cloudwatch-agent.json
+    dest: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    owner: root
+    group: root
+    mode: 0644
+
+- name: Apply CloudWatch Agent Configuration and Start Agent
+  command: >
+    /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+    -a fetch-config -m ec2 -s
+    -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json

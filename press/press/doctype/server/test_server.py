@@ -140,5 +140,53 @@ class TestServer(unittest.TestCase):
 		self.assertEqual(server.team, subscription.team)
 		self.assertEqual(server.plan, subscription.plan)
 
+	def _make_ansible_mock(self, status):
+		play = Mock(status=status)
+		ansible_cls = Mock()
+		ansible_cls.return_value.run.return_value = play
+		return ansible_cls
+
+	def test_install_cloudwatch_agent_sets_flag_on_success(self):
+		create_test_press_settings()
+		server = create_test_server()
+		ansible_cls = self._make_ansible_mock("Success")
+		with patch("press.press.doctype.server.server.Ansible", ansible_cls):
+			server._install_cloudwatch_agent()
+		server.reload()
+		self.assertEqual(server.cloudwatch_agent_installed, 1)
+		kwargs = ansible_cls.call_args.kwargs
+		self.assertEqual(kwargs["playbook"], "cloudwatch_agent.yml")
+		self.assertEqual(kwargs["variables"]["server"], server.name)
+
+	def test_install_cloudwatch_agent_failure_keeps_flag_off(self):
+		create_test_press_settings()
+		server = create_test_server()
+		ansible_cls = self._make_ansible_mock("Failure")
+		with (
+			patch("press.press.doctype.server.server.Ansible", ansible_cls),
+			patch("press.press.doctype.server.server.log_error") as log_error,
+		):
+			server._install_cloudwatch_agent()
+		server.reload()
+		self.assertEqual(server.cloudwatch_agent_installed, 0)
+		log_error.assert_called_once()
+		self.assertEqual(log_error.call_args.args[0], "CloudWatch Agent Install Error")
+
+	def test_nginx_path_passed_from_settings(self):
+		create_test_press_settings()
+		frappe.db.set_single_value("Press Settings", "cloudwatch_nginx_log_path", "/var/log/nginx/timed.log")
+		server = create_test_server()
+		ansible_cls = self._make_ansible_mock("Success")
+		with patch("press.press.doctype.server.server.Ansible", ansible_cls):
+			server._install_cloudwatch_agent()
+		self.assertEqual(
+			ansible_cls.call_args.kwargs["variables"]["nginx_timed_log_path"], "/var/log/nginx/timed.log"
+		)
+
+		frappe.db.set_single_value("Press Settings", "cloudwatch_nginx_log_path", "")
+		with patch("press.press.doctype.server.server.Ansible", ansible_cls):
+			server._install_cloudwatch_agent()
+		self.assertEqual(ansible_cls.call_args.kwargs["variables"]["nginx_timed_log_path"], "")
+
 	def tearDown(self):
 		frappe.db.rollback()
