@@ -1,0 +1,185 @@
+# Copyright (c) 2026, Frappe and Contributors
+# For license information, please see license.txt
+
+"""Site activity charts from the Frappe monitor log in CloudWatch Logs.
+
+CloudWatch twins of the Elasticsearch functions in press.api.analytics. Output shapes and units
+match them. These run in worker threads: nothing here may touch frappe.db, frappe.local,
+frappe.cache or frappe.get_doc. Everything comes in through ``ctx``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+import frappe
+
+from press.api.analytics import get_rounded_boundaries
+from press.press.cloudwatch.insights import (
+	InsightsQuery,
+	build_labels,
+	insights_bin,
+	label_index,
+	quote_list,
+	run_queries,
+)
+
+if TYPE_CHECKING:
+	from press.press.cloudwatch.client import CloudWatchContext
+
+MAX_NO_OF_PATHS = 10
+PING_PATH = "/api/method/ping"
+
+
+def _quote(value: str) -> str:
+	return quote_list([value])[1:-1]
+
+
+def _monitor_filter(site: str, transaction_type: str) -> str:
+	expr = f"site = {_quote(site)} and transaction_type = {_quote(transaction_type)}"
+	if transaction_type == "request":
+		# Uptime probes: the ping path is excluded. The homepage probe's User-Agent
+		# (PressUptimeProbe/1.0) is NOT filtered: Frappe's monitor log (frappe/monitor.py) records
+		# only request ip, method and path, so there is no user-agent field to filter on.
+		expr += f' and request.path != "{PING_PATH}"'
+	return expr
+
+
+def _empty_chart() -> dict:
+	return {"datasets": [], "labels": []}
+
+
+def _naive(dt: datetime) -> datetime:
+	return dt.replace(tzinfo=None)
+
+
+def get_usage(ctx: CloudWatchContext, type: str, timezone: str, timespan: int, timegrain: int):
+	start, end = get_rounded_boundaries(timespan, timegrain, timezone)
+	labels = build_labels(start, end, timegrain)
+	query = (
+		f"filter {_monitor_filter(ctx.res.site, type)}"
+		" | stats count(duration) as count, sum(duration) as duration, max(request.counter) as max"
+		f" by bin({insights_bin(timegrain)}s) as t"
+	)
+	(rows,) = run_queries(ctx.logs, [InsightsQuery(ctx.res.monitor_log_group, query, start, end)])
+	if rows is None:
+		return []
+
+	count = [0] * len(labels)
+	duration = [0] * len(labels)
+	maximum = [0] * len(labels)
+	for row in rows:
+		i = label_index(labels, row["t"], timegrain)
+		if i is None:
+			continue
+		count[i] += float(row.get("count") or 0)
+		duration[i] += float(row.get("duration") or 0)
+		maximum[i] = max(maximum[i], float(row.get("max") or 0))
+
+	return [
+		frappe._dict(date=_naive(label), count=count[i], duration=duration[i], max=maximum[i])
+		for i, label in enumerate(labels)
+	]
+
+
+def _stacked_top10(
+	ctx: CloudWatchContext,
+	log_group: str,
+	filter_expr: str,
+	group_field: str,
+	query_type: str,
+	start: datetime,
+	end: datetime,
+	timegrain: int,
+	count_expr: str = "count(*)",
+	duration_expr: str = "duration",
+	divisor: float = 1e6,
+) -> dict:
+	"""Two-round top-10 stacked chart.
+
+	Round 1 ranks groups by ``query_type``; round 2 fetches per-bin count and duration sum for
+	those groups. Datasets keep round-1 ranking order. ``count_expr`` and ``duration_expr``
+	choose the value source (Task 5 passes the slow-log equivalents).
+	"""
+	labels = build_labels(start, end, timegrain)
+	out_labels = [_naive(label) for label in labels]
+
+	ranking = {
+		"count": count_expr,
+		"duration": f"sum({duration_expr})",
+		"average_duration": f"avg({duration_expr})",
+	}.get(query_type)
+	if ranking is None:
+		return {"datasets": [], "labels": out_labels}
+
+	round1 = (
+		f"filter {filter_expr} | stats {ranking} as v by {group_field} | sort v desc"
+		f" | limit {MAX_NO_OF_PATHS}"
+	)
+	(rows,) = run_queries(ctx.logs, [InsightsQuery(log_group, round1, start, end)])
+	if rows is None:
+		return _empty_chart()
+	top = [row[group_field] for row in rows if row.get(group_field) is not None]
+	if not top:
+		return {"datasets": [], "labels": out_labels}
+
+	round2 = (
+		f"filter {filter_expr} and {group_field} in {quote_list(top)}"
+		f" | stats {count_expr} as c, sum({duration_expr}) as s"
+		f" by bin({insights_bin(timegrain)}s) as t, {group_field}"
+	)
+	(rows,) = run_queries(ctx.logs, [InsightsQuery(log_group, round2, start, end)])
+	if rows is None:
+		return _empty_chart()
+
+	counts = {name: [0.0] * len(labels) for name in top}
+	sums = {name: [0.0] * len(labels) for name in top}
+	for row in rows:
+		name = row.get(group_field)
+		i = label_index(labels, row["t"], timegrain)
+		if name not in counts or i is None:
+			continue
+		counts[name][i] += float(row.get("c") or 0)
+		sums[name][i] += float(row.get("s") or 0)
+
+	datasets = []
+	for name in top:
+		if query_type == "count":
+			values = counts[name]
+		elif query_type == "duration":
+			values = [s / divisor for s in sums[name]]
+		else:
+			values = [s / c / divisor if c else 0 for c, s in zip(counts[name], sums[name], strict=True)]
+		datasets.append(frappe._dict(path=name, values=values, stack="path"))
+	return {"datasets": datasets, "labels": out_labels}
+
+
+def get_request_by_(ctx: CloudWatchContext, query_type: str, timezone: str, timespan: int, timegrain: int):
+	start, end = get_rounded_boundaries(timespan, timegrain, timezone)
+	return _stacked_top10(
+		ctx,
+		ctx.res.monitor_log_group,
+		_monitor_filter(ctx.res.site, "request"),
+		"request.path",
+		query_type,
+		start,
+		end,
+		timegrain,
+	)
+
+
+def get_background_job_by_method(
+	ctx: CloudWatchContext, query_type: str, timezone: str, timespan: int, timegrain: int
+):
+	start, end = get_rounded_boundaries(timespan, timegrain, timezone)
+	return _stacked_top10(
+		ctx,
+		ctx.res.monitor_log_group,
+		_monitor_filter(ctx.res.site, "job"),
+		"job.method",
+		query_type,
+		start,
+		end,
+		timegrain,
+	)
