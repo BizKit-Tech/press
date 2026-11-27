@@ -1,7 +1,9 @@
 # Copyright (c) 2026, Frappe and Contributors
 # See license.txt
 
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -9,7 +11,10 @@ from press.press.cloudwatch.client import CloudWatchContext, SiteResources
 from press.press.cloudwatch.insights import build_labels
 from press.press.cloudwatch.site_analytics import (
 	get_background_job_by_method,
+	QUERY_TIME_PATTERN,
+	STATEMENT_PATTERN,
 	get_request_by_,
+	get_slow_logs,
 	get_usage,
 )
 
@@ -33,6 +38,13 @@ def make_ctx():
 		rds_slowquery_log_group=None,
 	)
 	return CloudWatchContext(res=res, logs=MagicMock(), cloudwatch=MagicMock())
+
+
+def make_rds_ctx():
+	ctx = make_ctx()
+	ctx.res.database_name = "_abc123"
+	ctx.res.rds_slowquery_log_group = "/aws/rds/instance/db1/slowquery"
+	return ctx
 
 
 def boundaries():
@@ -131,3 +143,64 @@ class TestSiteAnalytics(TestCase):
 				get_request_by_(ctx, "count", TZ, TIMESPAN, TIMEGRAIN), {"datasets": [], "labels": []}
 			)
 			self.assertEqual(get_usage(ctx, "request", TZ, TIMESPAN, TIMEGRAIN), [])
+
+
+class TestSlowLogs(TestCase):
+	def _run(self, query_type, round1, round2, normalize=False):
+		with (
+			patched_boundaries(),
+			patch(f"{MODULE}.run_queries", side_effect=[[round1], [round2]]) as run,
+		):
+			result = get_slow_logs(make_rds_ctx(), query_type, TZ, TIMESPAN, TIMEGRAIN, normalize)
+		return result, run
+
+	def test_slow_logs_empty_without_rds(self):
+		with patched_boundaries(), patch(f"{MODULE}.run_queries") as run:
+			result = get_slow_logs(make_ctx(), "count", TZ, TIMESPAN, TIMEGRAIN)
+		self.assertEqual(result, {"datasets": [], "labels": []})
+		run.assert_not_called()
+
+	def test_slow_logs_duration_seconds(self):
+		round1 = [{"query": "SELECT 1", "v": "3.5"}]
+		round2 = [
+			{"t": "2026-01-01 03:00:00.000", "query": "SELECT 1", "c": "1", "s": "1.5"},
+			{"t": "2026-01-01 03:30:00.000", "query": "SELECT 1", "c": "1", "s": "2.0"},
+		]
+		result, _ = self._run("duration", round1, round2)
+		self.assertEqual(result["datasets"][0]["path"], "SELECT 1")
+		self.assertEqual(result["datasets"][0]["values"][1], 3.5)
+
+	def test_slow_logs_filters_db_user(self):
+		round1 = [{"query": "SELECT 1", "v": "1"}]
+		round2 = [{"t": "2026-01-01 03:00:00.000", "query": "SELECT 1", "c": "1", "s": "1"}]
+		_, run = self._run("count", round1, round2)
+		for call in run.call_args_list:
+			query = call.args[1][0].query
+			self.assertIn("User@Host: _abc123[", query)
+			self.assertIn("SQL_NO_CACHE", query)
+			self.assertIn("parse @message", query)
+		self.assertEqual(run.call_args_list[0].args[1][0].log_group, "/aws/rds/instance/db1/slowquery")
+
+	def test_slow_logs_normalize_merges(self):
+		round1 = [
+			{"query": "SELECT * FROM t WHERE a = 1", "v": "2"},
+			{"query": "SELECT * FROM t WHERE a = 2", "v": "1"},
+		]
+		round2 = [
+			{"t": "2026-01-01 03:00:00.000", "query": "SELECT * FROM t WHERE a = 1", "c": "2", "s": "1"},
+			{"t": "2026-01-01 03:00:00.000", "query": "SELECT * FROM t WHERE a = 2", "c": "1", "s": "1"},
+		]
+		result, _ = self._run("count", round1, round2, normalize=True)
+		self.assertEqual(len(result["datasets"]), 1)
+		self.assertEqual(result["datasets"][0]["values"][1], 3)
+
+	def test_slowlog_event_parse(self):
+		event = (Path(__file__).parent / "test_data" / "rds_slowlog_event.txt").read_text()
+		# Insights uses (?<name>...); Python spells it (?P<name>...)
+		py = lambda p: re.compile(p.replace("(?<", "(?P<"))  # noqa: E731
+		self.assertEqual(py(r"User@Host: (?<user>\w+)\[").search(event)["user"], "_abc123")
+		self.assertEqual(py(QUERY_TIME_PATTERN).search(event)["query_time"], "2.500000")
+		self.assertEqual(
+			py(STATEMENT_PATTERN).search(event)["query"].strip(),
+			"SELECT * FROM `tabSales Invoice` WHERE customer = 'X';",
+		)

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import frappe
 
-from press.api.analytics import get_rounded_boundaries
+from press.api.analytics import get_rounded_boundaries, normalize_datasets
 from press.press.cloudwatch.insights import (
 	InsightsQuery,
 	build_labels,
@@ -30,6 +30,10 @@ if TYPE_CHECKING:
 
 MAX_NO_OF_PATHS = 10
 PING_PATH = "/api/method/ping"
+
+# Insights regex (Java-style named groups). [\s\S] spans the multi-line statement.
+QUERY_TIME_PATTERN = r"Query_time: (?<query_time>[\d.]+)"
+STATEMENT_PATTERN = r"SET timestamp=\d+;\s*(?<query>\S[\s\S]*?)\s*$"
 
 
 def _quote(value: str) -> str:
@@ -95,13 +99,16 @@ def _stacked_top10(
 	count_expr: str = "count(*)",
 	duration_expr: str = "duration",
 	divisor: float = 1e6,
+	parse: str = "",
 ) -> dict:
 	"""Two-round top-10 stacked chart.
 
 	Round 1 ranks groups by ``query_type``; round 2 fetches per-bin count and duration sum for
 	those groups. Datasets keep round-1 ranking order. ``count_expr`` and ``duration_expr``
-	choose the value source (Task 5 passes the slow-log equivalents).
+	choose the value source (slow logs pass their own). ``parse`` is an optional Insights
+	``parse`` clause run after the filter, to extract ``group_field`` from ``@message``.
 	"""
+	pre = f" | {parse}" if parse else ""
 	labels = build_labels(start, end, timegrain)
 	out_labels = [_naive(label) for label in labels]
 
@@ -114,7 +121,7 @@ def _stacked_top10(
 		return {"datasets": [], "labels": out_labels}
 
 	round1 = (
-		f"filter {filter_expr} | stats {ranking} as v by {group_field} | sort v desc"
+		f"filter {filter_expr}{pre} | stats {ranking} as v by {group_field} | sort v desc"
 		f" | limit {MAX_NO_OF_PATHS}"
 	)
 	(rows,) = run_queries(ctx.logs, [InsightsQuery(log_group, round1, start, end)])
@@ -124,8 +131,14 @@ def _stacked_top10(
 	if not top:
 		return {"datasets": [], "labels": out_labels}
 
+	in_top = f"{group_field} in {quote_list(top)}"
+	# A parsed field exists only after the parse clause, so it needs its own filter stage.
+	if parse:
+		round2_filter = f"filter {filter_expr}{pre} | filter {in_top}"
+	else:
+		round2_filter = f"filter {filter_expr} and {in_top}"
 	round2 = (
-		f"filter {filter_expr} and {group_field} in {quote_list(top)}"
+		f"{round2_filter}"
 		f" | stats {count_expr} as c, sum({duration_expr}) as s"
 		f" by bin({insights_bin(timegrain)}s) as t, {group_field}"
 	)
@@ -183,3 +196,39 @@ def get_background_job_by_method(
 		end,
 		timegrain,
 	)
+
+
+def get_slow_logs(
+	ctx: CloudWatchContext,
+	query_type: str,
+	timezone: str,
+	timespan: int,
+	timegrain: int,
+	normalize: bool = False,
+):
+	res = ctx.res
+	if not res.rds_slowquery_log_group or not res.database_name:
+		return _empty_chart()
+	start, end = get_rounded_boundaries(timespan, timegrain, timezone)
+	# Same filters as the ES version: this site's DB user, mysqldump's SQL_NO_CACHE reads excluded.
+	filter_expr = (
+		f"@message like {_quote(f'User@Host: {res.database_name}[')}"
+		f" and @message not like {_quote('SQL_NO_CACHE')}"
+	)
+	parse = f"parse @message /{QUERY_TIME_PATTERN}/ | parse @message /{STATEMENT_PATTERN}/"
+	chart = _stacked_top10(
+		ctx,
+		res.rds_slowquery_log_group,
+		filter_expr,
+		"query",
+		query_type,
+		start,
+		end,
+		timegrain,
+		duration_expr="query_time",
+		divisor=1,  # Query_time is already in seconds
+		parse=parse,
+	)
+	if normalize:
+		chart["datasets"] = normalize_datasets(chart["datasets"])
+	return chart
