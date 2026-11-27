@@ -12,6 +12,7 @@
     url: "https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/{{ arch }}/latest/amazon-cloudwatch-agent.deb"
     dest: /tmp/amazon-cloudwatch-agent.deb
     mode: 0644
+    force: yes
 
 - name: Install CloudWatch Agent Package
   apt:
