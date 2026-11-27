@@ -1520,8 +1520,7 @@ class Server(BaseServer):
 			)
 			play = ansible.run()
 			if play.status == "Success":
-				self.cloudwatch_agent_installed = 1
-				self.save()
+				self.db_set("cloudwatch_agent_installed", 1)
 			else:
 				log_error("CloudWatch Agent Install Error", server=self.name)
 		except Exception:

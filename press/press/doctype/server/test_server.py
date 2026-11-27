@@ -150,8 +150,14 @@ class TestServer(unittest.TestCase):
 		create_test_press_settings()
 		server = create_test_server()
 		ansible_cls = self._make_ansible_mock("Success")
-		with patch("press.press.doctype.server.server.Ansible", ansible_cls):
+		with (
+			patch("press.press.doctype.server.server.Ansible", ansible_cls),
+			patch.object(type(server), "save") as save,
+		):
 			server._install_cloudwatch_agent()
+		# The flag is written with db_set, not a full save (no validate/on_update side effects)
+		save.assert_not_called()
+		self.assertEqual(server.cloudwatch_agent_installed, 1)
 		server.reload()
 		self.assertEqual(server.cloudwatch_agent_installed, 1)
 		kwargs = ansible_cls.call_args.kwargs
