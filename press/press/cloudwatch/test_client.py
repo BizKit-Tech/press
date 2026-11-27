@@ -14,17 +14,21 @@ from press.press.cloudwatch.client import (
 	get_site_resources,
 	uses_cloudwatch,
 )
+from press.press.doctype.agent_job.agent_job import AgentJob
 from press.press.doctype.database_server.test_database_server import (
 	create_test_database_server,
 )
 from press.press.doctype.server.server import BaseServer
 from press.press.doctype.server.test_server import create_test_server
 from press.press.doctype.site.test_site import create_test_site
+from press.press.doctype.site_domain.site_domain import SiteDomain
 from press.press.doctype.virtual_machine.test_virtual_machine import (
 	create_test_virtual_machine,
 )
 
 
+@patch.object(AgentJob, "after_insert", new=Mock())
+@patch("press.press.doctype.site.site._change_dns_record", new=Mock())
 @patch.object(BaseServer, "after_insert", new=Mock())
 class TestCloudWatchClient(FrappeTestCase):
 	def tearDown(self):
@@ -74,15 +78,16 @@ class TestCloudWatchClient(FrappeTestCase):
 
 	def test_hosts_include_custom_domains(self):
 		site, _, _ = self._site()
-		frappe.get_doc(
-			{
-				"doctype": "Site Domain",
-				"site": site.name,
-				"domain": "shop.example.com",
-				"dns_type": "CNAME",
-				"status": "Active",
-			}
-		).insert(ignore_permissions=True, ignore_links=True, ignore_mandatory=True)
+		with patch.object(SiteDomain, "create_tls_certificate"):
+			frappe.get_doc(
+				{
+					"doctype": "Site Domain",
+					"site": site.name,
+					"domain": "shop.example.com",
+					"dns_type": "CNAME",
+					"status": "Active",
+				}
+			).insert(ignore_permissions=True, ignore_mandatory=True)
 		res = get_site_resources(site.name)
 		self.assertEqual(res.hosts, [site.name, "shop.example.com"])
 

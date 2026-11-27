@@ -52,7 +52,12 @@ def uses_cloudwatch(site: str) -> bool:
 
 
 def get_site_resources(site: str) -> SiteResources:
-	server_name, database_name = frappe.db.get_value("Site", site, ["server", "database_name"])
+	server_name, database_name = frappe.db.get_value("Site", site, ["server", "database_name"]) or (
+		None,
+		None,
+	)
+	if not server_name:
+		frappe.throw(f"Site {site} has no server", frappe.ValidationError)
 	server = frappe.db.get_value(
 		"Server",
 		server_name,
@@ -124,6 +129,7 @@ def cache_ttl(duration: str) -> int:
 	return 300 if duration in ("1h", "6h") else 900
 
 
+# Note: None results are not cached.
 def cached(key: str, ttl: int, fn: Callable[[], T]) -> T:
 	cache = frappe.cache()
 	value = cache.get_value(key)
