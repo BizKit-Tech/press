@@ -115,7 +115,7 @@ def probe_ping_sites() -> None:
 
 
 def probe_homepage_sites() -> None:
-	probe_and_publish(get_probe_targets("homepage"), "HomepageSuccess", deadline_seconds=280)
+	probe_and_publish(get_probe_targets("homepage"), "HomepageSuccess", deadline_seconds=240)
 
 
 def get_uptime(

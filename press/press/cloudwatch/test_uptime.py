@@ -18,6 +18,7 @@ from press.press.cloudwatch.uptime import (
 	get_probe_targets,
 	get_uptime,
 	probe_and_publish,
+	probe_homepage_sites,
 	probe_ping_sites,
 )
 from press.press.doctype.agent_job.agent_job import AgentJob
@@ -192,6 +193,14 @@ class TestGetUptime(TestCase):
 		with patch(f"{MODULE}.get_rounded_boundaries", return_value=(START, END)):
 			self.assertEqual(get_uptime(ctx, "ProbeSuccess", "UTC", 600, 300), [])
 		self.assertEqual([title for title, _ in ctx.errors], ["CloudWatch GetMetricData failed"])
+
+	def test_homepage_probe_deadline_leaves_headroom(self):
+		with (
+			patch(f"{MODULE}.get_probe_targets", return_value=[]),
+			patch(f"{MODULE}.probe_and_publish") as publish,
+		):
+			probe_homepage_sites()
+		self.assertEqual(publish.call_args.kwargs["deadline_seconds"], 240)
 
 	def test_get_uptime_maps_metric(self):
 		res = SiteResources(
