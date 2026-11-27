@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import boto3
@@ -38,6 +38,10 @@ class CloudWatchContext:
 	res: SiteResources
 	logs: Any
 	cloudwatch: Any
+	# (title, details) pairs recorded by worker threads, logged later from the request thread
+	errors: list[tuple[str, dict]] = field(default_factory=list)
+	# time.monotonic() value shared by every query of one request; None means no shared deadline
+	deadline: float | None = None
 
 
 def resolve_region(cluster: str | None) -> str:
@@ -130,12 +134,15 @@ def cache_ttl(duration: str) -> int:
 	return 300 if duration in ("1h", "6h") else 900
 
 
-# Note: None results are not cached.
-def cached(key: str, ttl: int, fn: Callable[[], T]) -> T:
+# Note: None results are not cached, nor results that ``cache_if`` rejects.
+def cached(
+	key: str, ttl: int, fn: Callable[[], T], cache_if: Callable[[T], bool] | None = None
+) -> T:
 	cache = frappe.cache()
 	value = cache.get_value(key)
 	if value is not None:
 		return value
 	value = fn()
-	cache.set_value(key, value, expires_in_sec=ttl)
+	if cache_if is None or cache_if(value):
+		cache.set_value(key, value, expires_in_sec=ttl)
 	return value

@@ -4,14 +4,17 @@
 from __future__ import annotations
 
 import threading
+import time
 from unittest.mock import MagicMock, Mock, patch
 
 import frappe
+from botocore.exceptions import ClientError
 from frappe.tests.utils import FrappeTestCase
 
 from press.api import analytics
 from press.press.cloudwatch import dispatch
 from press.press.cloudwatch.client import CloudWatchContext, SiteResources
+from press.press.cloudwatch.infra_health import empty_infrastructure_health
 from press.press.doctype.agent_job.agent_job import AgentJob
 from press.press.doctype.server.server import BaseServer
 from press.press.doctype.server.test_server import create_test_server
@@ -42,9 +45,13 @@ ADVANCED_KEYS = {
 	"job_count",
 	"job_cpu_time",
 }
+STACKED_KEYS = ADVANCED_KEYS - {"job_count", "job_cpu_time"}
+INSIGHTS_START_FAILED = "CloudWatch Insights query failed to start"
+METRICS_FAILED = "CloudWatch GetMetricData failed"
+CHART_FAILED = "CloudWatch analytics chart failed"
 
 
-def _context() -> CloudWatchContext:
+def _context(rds: bool = False) -> CloudWatchContext:
 	res = SiteResources(
 		site=SITE,
 		server="f1-test.example.com",
@@ -54,10 +61,18 @@ def _context() -> CloudWatchContext:
 		nginx_log_group="/press/f1/nginx-access",
 		hosts=[SITE],
 		database_name="_db",
-		rds_identifier=None,
-		rds_slowquery_log_group=None,
+		rds_identifier="db1" if rds else None,
+		rds_slowquery_log_group="/aws/rds/instance/db1/slowquery" if rds else None,
 	)
 	return CloudWatchContext(res=res, logs=MagicMock(), cloudwatch=MagicMock())
+
+
+def _cache_keys():
+	return [
+		f"cloudwatch:{endpoint}:{SITE}:{duration}:{TIMEZONE}"
+		for endpoint in ("analytics", "advanced", "infrastructure_health")
+		for duration in ("1h", "7d")
+	]
 
 
 def _chart_patches(**overrides):
@@ -70,7 +85,8 @@ def _chart_patches(**overrides):
 		"get_infra_health": {},
 	}
 	patches = [
-		patch(f"{MODULE}.get_context", return_value=_context()),
+		# A fresh context per build, as in production (errors are per request)
+		patch(f"{MODULE}.get_context", side_effect=lambda site: _context()),
 		patch(f"{MODULE}.frappe.get_cached_doc", return_value=Mock(plan=None)),
 	]
 	mocks = {}
@@ -89,9 +105,13 @@ class _ChartPatched(FrappeTestCase):
 		self.addCleanup(frappe.set_user, "Administrator")
 
 	def _clear_cache(self):
-		for endpoint in ("analytics", "advanced", "infrastructure_health"):
-			for duration in ("1h", "7d"):
-				frappe.cache().delete_value(f"cloudwatch:{endpoint}:{SITE}:{duration}:{TIMEZONE}")
+		for key in _cache_keys():
+			frappe.cache().delete_value(key)
+
+	def _patch_log_error(self, **kwargs):
+		p = patch(f"{MODULE}.log_error", **kwargs)
+		self.addCleanup(p.stop)
+		return p.start()
 
 	def _start(self, **overrides):
 		patches, mocks = _chart_patches(**overrides)
@@ -120,8 +140,10 @@ class TestDispatch(_ChartPatched):
 
 		A new thread gets a fresh frappe.local, so ``frappe.local.db`` is unset there; if dispatch
 		ever ran a chart function in the request thread, or leaked the request's frappe.local, the
-		assertions below raise inside the worker and the exception propagates to the caller.
+		assertions below raise inside the worker. Dispatch turns that into an empty shape and a
+		logged error, so the check is that every function got past them and nothing was logged.
 		"""
+		log_error = self._patch_log_error()
 		main = threading.current_thread()
 		self.assertIsNotNone(getattr(frappe.local, "db", None))
 		seen = []
@@ -144,6 +166,137 @@ class TestDispatch(_ChartPatched):
 		result = dispatch.get_advanced_analytics(SITE, TIMEZONE, "7d")
 		self.assertEqual(set(result), ADVANCED_KEYS)
 		self.assertEqual(len(seen), 9)
+		log_error.assert_not_called()
+
+	def test_enough_workers_for_every_job(self):
+		self.assertGreaterEqual(dispatch.MAX_WORKERS, 9)
+
+	def test_context_gets_shared_deadline(self):
+		deadlines = []
+
+		def usage(ctx, *args):
+			deadlines.append(ctx.deadline)
+			return []
+
+		before = time.monotonic()
+		self._start(get_usage=usage)
+		dispatch.get_analytics(SITE, TIMEZONE, "7d")
+		self.assertEqual(len(deadlines), 1)
+		self.assertGreater(deadlines[0], before)
+		self.assertLessEqual(deadlines[0], time.monotonic() + dispatch.REQUEST_TIMEOUT)
+
+	def test_chart_exception_yields_empty_shape(self):
+		log_error = self._patch_log_error()
+		boom = Mock(side_effect=ValueError("boom"))
+		self._start(
+			get_usage=boom,
+			get_uptime=boom,
+			get_request_by_=boom,
+			get_background_job_by_method=boom,
+			get_slow_logs=boom,
+			get_infra_health=boom,
+		)
+
+		advanced = dispatch.get_advanced_analytics(SITE, TIMEZONE, "7d")
+		for key in STACKED_KEYS:
+			self.assertEqual(advanced[key], EMPTY_CHART, key)
+		self.assertEqual((advanced["job_count"], advanced["job_cpu_time"]), ([], []))
+
+		result = dispatch.get_analytics(SITE, TIMEZONE, "7d")
+		self.assertEqual(set(result), ANALYTICS_KEYS)
+		for key in ("usage_counter", "request_count", "request_cpu_time"):
+			self.assertEqual(result[key], [])
+		self.assertEqual(result["uptime"], [{}] * 60)
+		self.assertEqual(result["homepage_uptime"], [{}] * 60)
+
+		self.assertEqual(
+			dispatch.get_infrastructure_health(SITE, TIMEZONE, "7d"), empty_infrastructure_health()
+		)
+
+		self.assertEqual(log_error.call_count, 9 + 3 + 1)
+		self.assertEqual({c.args[0] for c in log_error.call_args_list}, {CHART_FAILED})
+		self.assertIn("ValueError: boom", log_error.call_args.kwargs["traceback"])
+		for key in _cache_keys():
+			self.assertIsNone(frappe.cache().get_value(key), key)
+
+
+class TestDispatchAwsFailure(FrappeTestCase):
+	"""End to end through the real chart functions, with every AWS call failing.
+
+	Only dispatch's log_error is patched: if worker code called press.utils.log_error (which needs
+	frappe.local), it would fail in the worker and show up as a "chart failed" error instead.
+	"""
+
+	def setUp(self):
+		super().setUp()
+		for key in _cache_keys():
+			frappe.cache().delete_value(key)
+		self.addCleanup(lambda: [frappe.cache().delete_value(key) for key in _cache_keys()])
+
+		self.logged = []
+		main = threading.main_thread()
+
+		def log_error(title, **details):
+			self.logged.append((title, threading.current_thread() is main, details))
+
+		def failing_context(site):
+			ctx = _context(rds=True)
+			ctx.logs.start_query.side_effect = ClientError(
+				{"Error": {"Code": "ResourceNotFoundException"}}, "StartQuery"
+			)
+			ctx.cloudwatch.get_metric_data.side_effect = ClientError(
+				{"Error": {"Code": "ResourceNotFoundException"}}, "GetMetricData"
+			)
+			return ctx
+
+		for p in (
+			patch(f"{MODULE}.get_context", side_effect=failing_context),
+			patch(f"{MODULE}.frappe.get_cached_doc", return_value=Mock(plan=None)),
+			patch(f"{MODULE}.log_error", side_effect=log_error),
+		):
+			p.start()
+			self.addCleanup(p.stop)
+
+	def _titles(self):
+		return [title for title, _main, _details in self.logged]
+
+	def _assert_logged_from_main_thread(self):
+		self.assertTrue(self.logged)
+		self.assertTrue(all(in_main for _title, in_main, _details in self.logged))
+		self.assertNotIn(CHART_FAILED, self._titles())
+		for _title, _main, details in self.logged:
+			self.assertIn("ResourceNotFoundException", details["traceback"])
+
+	def test_analytics(self):
+		result = dispatch.get_analytics(SITE, TIMEZONE, "1h")
+		self.assertEqual(set(result), ANALYTICS_KEYS)
+		for key in ("usage_counter", "request_count", "request_cpu_time"):
+			self.assertEqual(result[key], [])
+		self.assertEqual(result["uptime"], [{}] * 60)
+		self.assertEqual(result["homepage_uptime"], [{}] * 60)
+		self._assert_logged_from_main_thread()
+		self.assertEqual(sorted(self._titles()), [METRICS_FAILED, METRICS_FAILED, INSIGHTS_START_FAILED])
+		self.assertIsNone(frappe.cache().get_value(f"cloudwatch:analytics:{SITE}:1h:{TIMEZONE}"))
+
+	def test_advanced_analytics(self):
+		result = dispatch.get_advanced_analytics(SITE, TIMEZONE, "1h")
+		self.assertEqual(set(result), ADVANCED_KEYS)
+		for key in STACKED_KEYS:
+			self.assertEqual(result[key], EMPTY_CHART, key)
+		self.assertEqual((result["job_count"], result["job_cpu_time"]), ([], []))
+		self._assert_logged_from_main_thread()
+		# One failed start per query: job usage, six path/method round 1s, two slow-log round 1s
+		self.assertEqual(self._titles(), [INSIGHTS_START_FAILED] * 9)
+		self.assertIsNone(frappe.cache().get_value(f"cloudwatch:advanced:{SITE}:1h:{TIMEZONE}"))
+
+	def test_infrastructure_health(self):
+		result = dispatch.get_infrastructure_health(SITE, TIMEZONE, "1h")
+		self.assertEqual(result, empty_infrastructure_health())
+		self._assert_logged_from_main_thread()
+		self.assertEqual(sorted(self._titles()), [METRICS_FAILED, INSIGHTS_START_FAILED])
+		self.assertIsNone(
+			frappe.cache().get_value(f"cloudwatch:infrastructure_health:{SITE}:1h:{TIMEZONE}")
+		)
 
 
 @patch.object(AgentJob, "after_insert", new=Mock())

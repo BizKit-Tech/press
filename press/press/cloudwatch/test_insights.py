@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -98,3 +99,56 @@ class TestInsights(TestCase):
 
 	def test_quote_list_escapes(self, _log_error):
 		self.assertEqual(quote_list(["/a", 'x"y', "b\\c"]), '["/a", "x\\"y", "b\\\\c"]')
+
+	def test_errors_list_records_instead_of_logging(self, log_error):
+		logs = MagicMock()
+		logs.start_query.side_effect = ClientError(
+			{"Error": {"Code": "ResourceNotFoundException"}}, "StartQuery"
+		)
+		errors = []
+		self.assertEqual(run_queries(logs, [make_query()], poll_interval=0, errors=errors), [None])
+		log_error.assert_not_called()
+		self.assertEqual(len(errors), 1)
+		title, details = errors[0]
+		self.assertEqual(title, "CloudWatch Insights query failed to start")
+		self.assertEqual(details["log_group"], "/press/f1/nginx-access")
+		self.assertIn("ResourceNotFoundException", details["traceback"])
+
+	def test_errors_list_records_failed_and_timed_out(self, log_error):
+		logs = MagicMock()
+		logs.start_query.side_effect = [{"queryId": "q1"}, {"queryId": "q2"}]
+		logs.get_query_results.side_effect = lambda queryId: {
+			"status": "Failed" if queryId == "q1" else "Running",
+			"results": [],
+		}
+		errors = []
+		result = run_queries(
+			logs, [make_query(), make_query()], timeout=0.01, poll_interval=0.001, errors=errors
+		)
+		self.assertEqual(result, [None, None])
+		log_error.assert_not_called()
+		titles = [title for title, _ in errors]
+		self.assertIn("CloudWatch Insights query did not complete", titles)
+		self.assertIn("CloudWatch Insights query timed out", titles)
+		logs.stop_query.assert_called_with(queryId="q2")
+
+	def test_shared_deadline_caps_timeout(self, _log_error):
+		logs = MagicMock()
+		logs.start_query.return_value = {"queryId": "q1"}
+		logs.get_query_results.return_value = {"status": "Running", "results": []}
+		started = time.monotonic()
+		result = run_queries(
+			logs, [make_query()], timeout=20, poll_interval=0.001, errors=[], deadline=started + 0.05
+		)
+		self.assertEqual(result, [None])
+		self.assertLess(time.monotonic() - started, 1)
+		logs.stop_query.assert_called_with(queryId="q1")
+
+	def test_deadline_passed_before_start(self, log_error):
+		logs = MagicMock()
+		errors = []
+		result = run_queries(logs, [make_query()], errors=errors, deadline=time.monotonic() - 1)
+		self.assertEqual(result, [None])
+		logs.start_query.assert_not_called()
+		log_error.assert_not_called()
+		self.assertEqual([title for title, _ in errors], ["CloudWatch Insights deadline passed before start"])

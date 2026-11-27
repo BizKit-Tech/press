@@ -9,6 +9,7 @@ frappe.get_doc. Everything comes in through ``ctx``.
 
 from __future__ import annotations
 
+import traceback
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -24,7 +25,6 @@ from press.press.cloudwatch.insights import (
 	run_queries,
 )
 from press.press.cloudwatch.site_analytics import PING_PATH, _naive, _quote
-from press.utils import log_error
 
 if TYPE_CHECKING:
 	from press.press.cloudwatch.client import CloudWatchContext
@@ -53,7 +53,11 @@ RDS_METRICS = [
 
 
 def _fetch_metrics(ctx: CloudWatchContext, queries: list[dict], start, end) -> dict | None:
-	"""Run get_metric_data, following NextToken. Returns {id: {timestamp: value}}, None on failure."""
+	"""Run get_metric_data, following NextToken. Returns {id: {timestamp: value}}, None on failure.
+
+	Runs in worker threads, so a failure is recorded on ``ctx.errors`` (logged later by dispatch from
+	the request thread) rather than logged here.
+	"""
 	points: dict[str, dict[datetime, float]] = {}
 	if not queries:
 		return points
@@ -77,7 +81,16 @@ def _fetch_metrics(ctx: CloudWatchContext, queries: list[dict], start, end) -> d
 			if not token:
 				break
 	except Exception:
-		log_error("CloudWatch GetMetricData failed", instance_id=ctx.res.instance_id)
+		ctx.errors.append(
+			(
+				"CloudWatch GetMetricData failed",
+				{
+					"site": ctx.res.site,
+					"instance_id": ctx.res.instance_id,
+					"traceback": traceback.format_exc(),
+				},
+			)
+		)
 		return None
 	return points
 
@@ -99,7 +112,12 @@ def _nginx_health(ctx: CloudWatchContext, start, end, timegrain: int) -> tuple[d
 		' | fields concat(substr(status, 0, 1), "xx") as cls'
 		f" | stats count(*) as c by bin({insights_bin(timegrain)}s) as t, cls"
 	)
-	(rows,) = run_queries(ctx.logs, [InsightsQuery(ctx.res.nginx_log_group, query, start, end)])
+	(rows,) = run_queries(
+		ctx.logs,
+		[InsightsQuery(ctx.res.nginx_log_group, query, start, end)],
+		errors=ctx.errors,
+		deadline=ctx.deadline,
+	)
 	if rows is None:
 		return {"datasets": [], "labels": []}, []
 
@@ -116,6 +134,13 @@ def _nginx_health(ctx: CloudWatchContext, start, end, timegrain: int) -> tuple[d
 	}
 	errors = [frappe._dict(date=_naive(label), value=counts["5xx"][i]) for i, label in enumerate(labels)]
 	return chart, errors
+
+
+def empty_infrastructure_health() -> dict:
+	"""The response shape when nothing could be fetched."""
+	out: dict = {key: [] for key, *_ in EC2_METRICS + RDS_METRICS}
+	out["nginx_status"], out["nginx_5xx"] = {"datasets": [], "labels": []}, []
+	return out
 
 
 def get_infrastructure_health(
@@ -149,7 +174,7 @@ def get_infrastructure_health(
 	]
 	points = _fetch_metrics(ctx, queries, start, end)
 
-	out: dict = {key: [] for key, *_ in EC2_METRICS + RDS_METRICS}
+	out = empty_infrastructure_health()
 	for key, _ns, _metric, _dim, _stat, divisor, _value in specs:
 		if points is not None:
 			out[key] = _series(labels, points.get(key, {}), timegrain, divisor)

@@ -169,7 +169,30 @@ class TestUptimeProbing(TestCase):
 		self.assertEqual(probe.call_args.kwargs["timeout"], 5)
 
 
+def uptime_resources() -> SiteResources:
+	return SiteResources(
+		site="test.example.com",
+		server="n1.example.com",
+		region="ap-southeast-1",
+		instance_id="i-123",
+		monitor_log_group="m",
+		nginx_log_group="n",
+		hosts=["test.example.com"],
+		database_name=None,
+		rds_identifier=None,
+		rds_slowquery_log_group=None,
+	)
+
+
 class TestGetUptime(TestCase):
+	def test_get_uptime_failure_recorded_on_ctx(self):
+		cloudwatch = MagicMock()
+		cloudwatch.get_metric_data.side_effect = Exception("throttled")
+		ctx = CloudWatchContext(res=uptime_resources(), logs=MagicMock(), cloudwatch=cloudwatch)
+		with patch(f"{MODULE}.get_rounded_boundaries", return_value=(START, END)):
+			self.assertEqual(get_uptime(ctx, "ProbeSuccess", "UTC", 600, 300), [])
+		self.assertEqual([title for title, _ in ctx.errors], ["CloudWatch GetMetricData failed"])
+
 	def test_get_uptime_maps_metric(self):
 		res = SiteResources(
 			site="test.example.com",

@@ -5,8 +5,11 @@ from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+from botocore.exceptions import ClientError
+
+from press.press.cloudwatch import infra_health
 from press.press.cloudwatch.client import CloudWatchContext, SiteResources
-from press.press.cloudwatch.infra_health import get_infrastructure_health
+from press.press.cloudwatch.infra_health import empty_infrastructure_health, get_infrastructure_health
 
 MODULE = "press.press.cloudwatch.infra_health"
 TZ = "UTC"
@@ -130,3 +133,23 @@ class TestInfraHealth(TestCase):
 		self.assertIn('"a.test"', query)
 		self.assertIn('"shop.example.com"', query)
 		self.assertIn('uri != "/api/method/ping"', query)
+
+	def test_metric_failure_recorded_on_ctx_not_logged(self):
+		# Runs in a worker thread, where log_error can't work: the error goes to ctx.errors.
+		self.assertFalse(hasattr(infra_health, "log_error"))
+		ctx = make_ctx()
+		ctx.cloudwatch.get_metric_data.side_effect = ClientError(
+			{"Error": {"Code": "AccessDenied"}}, "GetMetricData"
+		)
+		out, rq = run(ctx)
+		for key in ("server_cpu", "server_memory", "db_cpu", "db_free_storage"):
+			self.assertEqual(out[key], [])
+		self.assertEqual([title for title, _ in ctx.errors], ["CloudWatch GetMetricData failed"])
+		self.assertIn("AccessDenied", ctx.errors[0][1]["traceback"])
+		self.assertIs(rq.call_args.kwargs["errors"], ctx.errors)
+		self.assertEqual(rq.call_args.kwargs["deadline"], ctx.deadline)
+
+	def test_empty_shape_has_every_key(self):
+		ctx = make_ctx()
+		out, _ = run(ctx)
+		self.assertEqual(set(out), set(empty_infrastructure_health()))

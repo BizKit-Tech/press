@@ -2,6 +2,7 @@
 # See license.txt
 
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import TestCase
@@ -10,9 +11,9 @@ from unittest.mock import MagicMock, patch
 from press.press.cloudwatch.client import CloudWatchContext, SiteResources
 from press.press.cloudwatch.insights import build_labels
 from press.press.cloudwatch.site_analytics import (
-	get_background_job_by_method,
 	QUERY_TIME_PATTERN,
 	STATEMENT_PATTERN,
+	get_background_job_by_method,
 	get_request_by_,
 	get_slow_logs,
 	get_usage,
@@ -203,4 +204,28 @@ class TestSlowLogs(TestCase):
 		self.assertEqual(
 			py(STATEMENT_PATTERN).search(event)["query"].strip(),
 			"SELECT * FROM `tabSales Invoice` WHERE customer = 'X';",
+		)
+
+
+class TestSharedDeadline(TestCase):
+	def test_chart_functions_pass_ctx_errors_and_deadline(self):
+		ctx = make_ctx()
+		ctx.deadline = time.monotonic() + 20
+		with patched_boundaries(), patch(f"{MODULE}.run_queries", return_value=[None]) as run:
+			get_usage(ctx, "request", TZ, TIMESPAN, TIMEGRAIN)
+			get_request_by_(ctx, "count", TZ, TIMESPAN, TIMEGRAIN)
+		for call in run.call_args_list:
+			self.assertIs(call.kwargs["errors"], ctx.errors)
+			self.assertEqual(call.kwargs["deadline"], ctx.deadline)
+
+	def test_round2_skipped_after_deadline(self):
+		ctx = make_ctx()
+		ctx.deadline = time.monotonic() - 1
+		round1 = [[{"request.path": "/a", "v": "1"}]]
+		with patched_boundaries(), patch(f"{MODULE}.run_queries", return_value=round1) as run:
+			result = get_request_by_(ctx, "count", TZ, TIMESPAN, TIMEGRAIN)
+		self.assertEqual(result, {"datasets": [], "labels": []})
+		self.assertEqual(run.call_count, 1)
+		self.assertEqual(
+			[title for title, _ in ctx.errors], ["CloudWatch Insights deadline passed before round 2"]
 		)

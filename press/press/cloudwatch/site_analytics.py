@@ -10,6 +10,7 @@ frappe.cache or frappe.get_doc. Everything comes in through ``ctx``.
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -58,6 +59,11 @@ def _naive(dt: datetime) -> datetime:
 	return dt.replace(tzinfo=None)
 
 
+def _run(ctx: CloudWatchContext, query: InsightsQuery) -> list:
+	"""Run one query under the request's shared deadline, recording errors on ``ctx``."""
+	return run_queries(ctx.logs, [query], errors=ctx.errors, deadline=ctx.deadline)
+
+
 def get_usage(ctx: CloudWatchContext, type: str, timezone: str, timespan: int, timegrain: int):
 	start, end = get_rounded_boundaries(timespan, timegrain, timezone)
 	labels = build_labels(start, end, timegrain)
@@ -66,7 +72,7 @@ def get_usage(ctx: CloudWatchContext, type: str, timezone: str, timespan: int, t
 		" | stats count(duration) as count, sum(duration) as duration, max(request.counter) as max"
 		f" by bin({insights_bin(timegrain)}s) as t"
 	)
-	(rows,) = run_queries(ctx.logs, [InsightsQuery(ctx.res.monitor_log_group, query, start, end)])
+	(rows,) = _run(ctx, InsightsQuery(ctx.res.monitor_log_group, query, start, end))
 	if rows is None:
 		return []
 
@@ -107,6 +113,7 @@ def _stacked_top10(
 	those groups. Datasets keep round-1 ranking order. ``count_expr`` and ``duration_expr``
 	choose the value source (slow logs pass their own). ``parse`` is an optional Insights
 	``parse`` clause run after the filter, to extract ``group_field`` from ``@message``.
+	Round 2 is skipped (empty shape, error recorded) if the request's deadline has already passed.
 	"""
 	pre = f" | {parse}" if parse else ""
 	labels = build_labels(start, end, timegrain)
@@ -124,12 +131,18 @@ def _stacked_top10(
 		f"filter {filter_expr}{pre} | stats {ranking} as v by {group_field} | sort v desc"
 		f" | limit {MAX_NO_OF_PATHS}"
 	)
-	(rows,) = run_queries(ctx.logs, [InsightsQuery(log_group, round1, start, end)])
+	(rows,) = _run(ctx, InsightsQuery(log_group, round1, start, end))
 	if rows is None:
 		return _empty_chart()
 	top = [row[group_field] for row in rows if row.get(group_field) is not None]
 	if not top:
 		return {"datasets": [], "labels": out_labels}
+
+	if ctx.deadline is not None and time.monotonic() >= ctx.deadline:
+		ctx.errors.append(
+			("CloudWatch Insights deadline passed before round 2", {"log_group": log_group})
+		)
+		return _empty_chart()
 
 	in_top = f"{group_field} in {quote_list(top)}"
 	# A parsed field exists only after the parse clause, so it needs its own filter stage.
@@ -142,7 +155,7 @@ def _stacked_top10(
 		f" | stats {count_expr} as c, sum({duration_expr}) as s"
 		f" by bin({insights_bin(timegrain)}s) as t, {group_field}"
 	)
-	(rows,) = run_queries(ctx.logs, [InsightsQuery(log_group, round2, start, end)])
+	(rows,) = _run(ctx, InsightsQuery(log_group, round2, start, end))
 	if rows is None:
 		return _empty_chart()
 
