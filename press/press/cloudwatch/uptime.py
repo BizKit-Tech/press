@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Literal
@@ -67,14 +67,26 @@ def get_probe_targets(kind: Literal["ping", "homepage"]) -> list[ProbeTarget]:
 	return targets
 
 
-def probe_and_publish(targets: list[ProbeTarget], metric_name: str, max_workers: int = 20) -> None:
+def probe_and_publish(
+	targets: list[ProbeTarget], metric_name: str, max_workers: int = 50, deadline_seconds: float = 50
+) -> None:
 	def probe(target: ProbeTarget):
 		probed_at = datetime.now(timezone.utc)
-		up, _detail = probe_site(target.url, timeout=PROBE_TIMEOUT, user_agent=PROBE_USER_AGENT)
+		try:
+			up, _detail = probe_site(target.url, timeout=PROBE_TIMEOUT, user_agent=PROBE_USER_AGENT)
+		except Exception:
+			# Not logged per site: it would be too noisy every minute.
+			up = False
 		return target, up, probed_at
 
-	with ThreadPoolExecutor(max_workers=max_workers) as pool:
-		results = list(pool.map(probe, targets))
+	pool = ThreadPoolExecutor(max_workers=max_workers)
+	try:
+		futures = [pool.submit(probe, target) for target in targets]
+		done, _pending = wait(futures, timeout=deadline_seconds)
+		# Probes still running are skipped for this cycle, not published as down.
+		results = [future.result() for future in futures if future in done]
+	finally:
+		pool.shutdown(wait=False, cancel_futures=True)
 
 	by_region: dict[str, list[dict]] = {}
 	for target, up, probed_at in results:
@@ -99,11 +111,11 @@ def probe_and_publish(targets: list[ProbeTarget], metric_name: str, max_workers:
 
 
 def probe_ping_sites() -> None:
-	probe_and_publish(get_probe_targets("ping"), "ProbeSuccess")
+	probe_and_publish(get_probe_targets("ping"), "ProbeSuccess", deadline_seconds=50)
 
 
 def probe_homepage_sites() -> None:
-	probe_and_publish(get_probe_targets("homepage"), "HomepageSuccess")
+	probe_and_publish(get_probe_targets("homepage"), "HomepageSuccess", deadline_seconds=280)
 
 
 def get_uptime(

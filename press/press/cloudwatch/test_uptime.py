@@ -117,17 +117,46 @@ class TestUptimeProbing(TestCase):
 		log_error.assert_called_once()
 
 	def test_hanging_probes_finish_within_interval(self):
-		def slow(url, **kwargs):
-			time.sleep(0.2)
+		def probe(url, **kwargs):
+			if "hang" in url:
+				time.sleep(3)
 			return True, "200"
 
+		client = MagicMock()
+		fast = targets(40, "ap-southeast-1")
+		hung = [ProbeTarget(site=f"h{i}", url=f"https://hang{i}/", region="ap-southeast-1") for i in range(5)]
 		start = time.monotonic()
 		with (
-			patch(f"{MODULE}.probe_site", side_effect=slow),
-			patch(f"{MODULE}.get_client"),
+			patch(f"{MODULE}.probe_site", side_effect=probe),
+			patch(f"{MODULE}.get_client", return_value=client),
 		):
-			probe_and_publish(targets(100, "ap-southeast-1"), "ProbeSuccess", max_workers=20)
-		self.assertLess(time.monotonic() - start, 2)
+			probe_and_publish([*fast, *hung], "ProbeSuccess", max_workers=50, deadline_seconds=0.5)
+		self.assertLess(time.monotonic() - start, 1.5)
+		published = [p for c in client.put_metric_data.call_args_list for p in c.kwargs["MetricData"]]
+		sites = {p["Dimensions"][0]["Value"] for p in published}
+		self.assertEqual(sites, {t.site for t in fast})
+
+	def test_unexpected_probe_exception_publishes_down(self):
+		def probe(url, **kwargs):
+			if "bad" in url:
+				raise ValueError("bad url")
+			return True, "200"
+
+		client = MagicMock()
+		items = [
+			ProbeTarget(site="bad", url="https://bad/", region="ap-southeast-1"),
+			*targets(3, "ap-southeast-1"),
+		]
+		with (
+			patch(f"{MODULE}.probe_site", side_effect=probe),
+			patch(f"{MODULE}.get_client", return_value=client),
+		):
+			probe_and_publish(items, "ProbeSuccess")
+		published = client.put_metric_data.call_args.kwargs["MetricData"]
+		values = {p["Dimensions"][0]["Value"]: p["Value"] for p in published}
+		self.assertEqual(len(values), 4)
+		self.assertEqual(values["bad"], 0.0)
+		self.assertTrue(all(v == 1.0 for k, v in values.items() if k != "bad"))
 
 	def test_probe_uses_user_agent_and_timeout(self):
 		with (
