@@ -1,0 +1,134 @@
+# Copyright (c) 2026, Frappe and Contributors
+# For license information, please see license.txt
+
+"""CloudWatch client helpers and per-site AWS resource resolution."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, TypeVar
+
+import boto3
+import frappe
+
+if TYPE_CHECKING:
+	from collections.abc import Callable
+
+T = TypeVar("T")
+
+DEFAULT_REGION = "ap-southeast-1"
+
+
+@dataclass
+class SiteResources:
+	site: str
+	server: str
+	region: str
+	instance_id: str | None
+	monitor_log_group: str
+	nginx_log_group: str
+	hosts: list[str]
+	database_name: str | None
+	rds_identifier: str | None
+	rds_slowquery_log_group: str | None
+
+
+@dataclass
+class CloudWatchContext:
+	res: SiteResources
+	logs: Any
+	cloudwatch: Any
+
+
+def _site_server(site: str) -> str:
+	return frappe.db.get_value("Site", site, "server")
+
+
+def uses_cloudwatch(site: str) -> bool:
+	server = _site_server(site)
+	if not server:
+		return False
+	return bool(frappe.db.get_value("Server", server, "cloudwatch_agent_installed"))
+
+
+def get_site_resources(site: str) -> SiteResources:
+	server_name, database_name = frappe.db.get_value("Site", site, ["server", "database_name"])
+	server = frappe.db.get_value(
+		"Server",
+		server_name,
+		["instance_id", "virtual_machine", "cluster", "database_server"],
+		as_dict=True,
+	)
+
+	instance_id = server.instance_id
+	if not instance_id and server.virtual_machine:
+		instance_id = frappe.db.get_value("Virtual Machine", server.virtual_machine, "instance_id")
+
+	region = None
+	if server.cluster:
+		region = frappe.db.get_value("Cluster", server.cluster, "region")
+
+	domains = frappe.get_all("Site Domain", filters={"site": site}, pluck="domain", order_by="creation asc")
+	hosts = [site, *[domain for domain in domains if domain != site]]
+
+	rds_identifier = None
+	if server.database_server:
+		db = frappe.db.get_value(
+			"Database Server",
+			server.database_server,
+			["provider", "ip", "hostname_abbreviation"],
+			as_dict=True,
+		)
+		if db and db.provider == "AWS RDS":
+			if db.ip:
+				rds_identifier = db.ip.split(".")[0]
+			elif db.hostname_abbreviation:
+				rds_identifier = f"{db.hostname_abbreviation}-db"
+
+	return SiteResources(
+		site=site,
+		server=server_name,
+		region=region or DEFAULT_REGION,
+		instance_id=instance_id or None,
+		monitor_log_group=f"/press/{server_name}/frappe-monitor",
+		nginx_log_group=f"/press/{server_name}/nginx-access",
+		hosts=hosts,
+		database_name=database_name,
+		rds_identifier=rds_identifier,
+		rds_slowquery_log_group=(
+			f"/aws/rds/instance/{rds_identifier}/slowquery" if rds_identifier else None
+		),
+	)
+
+
+def get_client(service: str, region: str):
+	settings = frappe.get_single("Press Settings")
+	return boto3.client(
+		service,
+		region_name=region,
+		aws_access_key_id=settings.aws_access_key_id,
+		aws_secret_access_key=settings.get_password("aws_secret_access_key"),
+	)
+
+
+def get_context(site: str) -> CloudWatchContext:
+	res = get_site_resources(site)
+	return CloudWatchContext(
+		res=res,
+		logs=get_client("logs", res.region),
+		cloudwatch=get_client("cloudwatch", res.region),
+	)
+
+
+def cache_ttl(duration: str) -> int:
+	return 300 if duration in ("1h", "6h") else 900
+
+
+def cached(key: str, ttl: int, fn: Callable[[], T]) -> T:
+	cache = frappe.cache()
+	value = cache.get_value(key)
+	if value is not None:
+		return value
+	value = fn()
+	cache.set_value(key, value, expires_in_sec=ttl)
+	return value

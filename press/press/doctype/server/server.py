@@ -1301,6 +1301,7 @@ class Server(BaseServer):
 		agent_password: DF.Password | None
 		auto_add_storage_max: DF.Int
 		auto_add_storage_min: DF.Int
+		cloudwatch_agent_installed: DF.Check
 		cluster: DF.Link | None
 		database_name: DF.Data | None
 		database_security_group: DF.Data | None
