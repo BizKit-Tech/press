@@ -1449,17 +1449,13 @@ class Site(Document, TagHelpers):
 
 	@frappe.whitelist()
 	def recheck_site_status(self):
-		try:
-			r = requests.get(self.site_url, timeout=5)
-			if r.status_code in [200, 302]:
-				status = "Active"
-				frappe.msgprint(f"Site <b>{self.site_url}</b> is UP (200 OK or 302 Found)", title="Site Active", indicator="green")
-			else:
-				status = "Broken"
-				frappe.msgprint(f"Site <b>{self.site_url}</b> is DOWN: {r.status_code}", title="Site Down", indicator="red")
-		except requests.exceptions.RequestException as e:
+		up, detail = probe_site(self.site_url)
+		if up:
+			status = "Active"
+			frappe.msgprint(f"Site <b>{self.site_url}</b> is UP ({detail})", title="Site Active", indicator="green")
+		else:
 			status = "Broken"
-			frappe.msgprint(f"Site <b>{self.site_url}</b> is DOWN: {e}", title="Site Down", indicator="red")
+			frappe.msgprint(f"Site <b>{self.site_url}</b> is DOWN: {detail}", title="Site Down", indicator="red")
 
 		if self.status != status:
 			self.status = status
@@ -3162,6 +3158,17 @@ class Site(Document, TagHelpers):
 	def set_automatic_updates_in_site(self):
 		site_update = SiteUpdate(self)
 		site_update.set_automatic_updates_in_site(cint(not self.skip_auto_updates))
+
+
+def probe_site(url: str, timeout: float = 5, user_agent: str | None = None) -> tuple[bool, str]:
+	"""HTTP check. Returns (is_up, detail); up iff the final response (after redirects) is 2xx/3xx."""
+	headers = {"User-Agent": user_agent} if user_agent else {}
+	try:
+		r = requests.get(url, timeout=timeout, headers=headers, allow_redirects=True)
+	except requests.exceptions.RequestException as e:
+		return False, str(e)
+	return 200 <= r.status_code < 400, str(r.status_code)
+
 
 def site_cleanup_after_archive(site):
 	delete_site_domains(site)
