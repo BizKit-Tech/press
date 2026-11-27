@@ -9,11 +9,15 @@
           {
             "file_path": "/home/frappe/benches/*/logs/monitor.json.log",
             "log_group_name": "/press/{{ server }}/frappe-monitor",
+            "timestamp_format": "%Y-%m-%d %H:%M:%S.%f",
+            "timezone": "UTC",
             "retention_in_days": 30
           }{% if nginx_timed_log_path %},
           {
             "file_path": "{{ nginx_timed_log_path }}",
             "log_group_name": "/press/{{ server }}/nginx-access",
+            "timestamp_format": "%Y-%m-%dT%H:%M:%S",
+            "timezone": "UTC",
             "retention_in_days": 30
           }{% endif %}
         ]
