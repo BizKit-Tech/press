@@ -184,15 +184,42 @@ class TestAnalyticsRouting(FrappeTestCase):
 			with patch("press.api.analytics.frappe.get_roles", return_value=["Press Member"]):
 				self.assertFalse(analytics.get(site.name, TIMEZONE)["can_view_infrastructure_health"])
 
+	@staticmethod
+	def _raw(fn):
+		# Follow every __wrapped__ link (frappe.whitelist's functools.wraps and wrapt's @protected
+		# proxy, in whichever order this Frappe version applies them) down to the undecorated function.
+		while hasattr(fn, "__wrapped__"):
+			fn = fn.__wrapped__
+		return fn
+
 	def test_infrastructure_health_requires_press_admin(self):
 		site, server = self._site()
-		frappe.db.set_value("Server", server.name, "cloudwatch_agent_installed", 1)
-		with (
-			patch(f"{MODULE}.get_infrastructure_health") as health,
-			patch("press.api.analytics.frappe.get_roles", return_value=["Press Member"]),
-		):
-			frappe.set_user("test@example.com")
-			with self.assertRaises(frappe.PermissionError):
-				# __wrapped__ skips @protected, so only the role check is under test
-				analytics.get_infrastructure_health.__wrapped__(site.name, TIMEZONE, "1h")
-			health.assert_not_called()
+		raw = self._raw(analytics.get_infrastructure_health)
+		self.assertEqual(raw.__name__, "get_infrastructure_health")
+		self.assertNotIn("protected", raw.__qualname__)
+		frappe.set_user("test@example.com")
+		# frappe.only_for is a no-op while flags.in_test is set, so switch it off for this check.
+		in_test = frappe.local.flags.in_test
+		frappe.local.flags.in_test = False
+		try:
+			with (
+				patch(f"{MODULE}.get_infrastructure_health", return_value={"cw": 1}) as health,
+				patch("press.api.analytics.frappe.get_roles", return_value=["Press Member"]),
+			):
+				with self.assertRaises(frappe.PermissionError):
+					raw(site.name, TIMEZONE, "1h")
+				health.assert_not_called()
+
+			# Press Admin passes the check; a site whose server has no agent gets {}.
+			with patch("press.api.analytics.frappe.get_roles", return_value=["Press Admin"]):
+				self.assertEqual(raw(site.name, TIMEZONE, "1h"), {})
+
+			# And the role check is the call that is made, with "Press Admin".
+			with (
+				patch("press.api.analytics.frappe.only_for") as only_for,
+				patch("press.api.analytics.frappe.get_roles", return_value=["Press Admin"]),
+			):
+				raw(site.name, TIMEZONE, "1h")
+				only_for.assert_called_once_with("Press Admin")
+		finally:
+			frappe.local.flags.in_test = in_test
