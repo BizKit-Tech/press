@@ -1584,6 +1584,9 @@ class Server(BaseServer):
 				instance = task_result["instances"][0]
 
 				self.instance_id = instance["instance_id"]
+				self.ip = instance["public_ip_address"]
+				self.private_ip = instance["private_dns_name"]
+				self.security_group = instance["security_groups"][0]["group_id"]
 				frappe.enqueue_doc(
 					self.doctype,
 					self.name,
@@ -1592,9 +1595,6 @@ class Server(BaseServer):
 					timeout=1200,
 					enqueue_after_commit=True,
 				)
-				self.ip = instance["public_ip_address"]
-				self.private_ip = instance["private_dns_name"]
-				self.security_group = instance["security_groups"][0]["group_id"]
 			else:
 				self.status = "Broken"
 				failed_tasks = frappe.get_all(
