@@ -21,8 +21,8 @@
 						: 'bg-yellow-500'
 				]"
 				:title="
-					d[type.key]
-						? `${formatDate(d.date)} | Uptime: ${(d.value * 100).toFixed(2)}%`
+					typeof d[type.key] === 'number'
+						? `${formatDate(d.date)} | Uptime: ${(d[type.key] * 100).toFixed(2)}%`
 						: ''
 				"
 			></div>
