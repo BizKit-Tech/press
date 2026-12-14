@@ -141,6 +141,17 @@ def insights_bin(timegrain: int) -> int:
 	return min(timegrain, INSIGHTS_BIN_SECONDS)
 
 
+def insights_bin_expr(timegrain: int) -> str:
+	"""The bin() argument for ``timegrain``. Insights caps each unit (s and m at 60, h at 24), so
+	bin(1800s) is rejected and must be written bin(30m)."""
+	seconds = insights_bin(timegrain)
+	if seconds <= 60:
+		return f"{seconds}s"
+	if seconds % 60 == 0 and seconds // 60 <= 60:
+		return f"{seconds // 60}m"
+	return f"{seconds // 3600}h"
+
+
 def quote_list(values: list[str]) -> str:
 	"""Insights string-literal list. Backslashes are escaped first, so the escapes added after
 	(control characters, then double quotes) are not doubled."""

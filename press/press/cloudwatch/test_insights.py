@@ -17,6 +17,7 @@ from press.press.cloudwatch.insights import (
 	InsightsQuery,
 	build_labels,
 	insights_bin,
+	insights_bin_expr,
 	label_index,
 	quote_list,
 	run_queries,
@@ -77,6 +78,14 @@ class TestInsights(TestCase):
 		self.assertEqual(result, [None])
 		logs.stop_query.assert_called_with(queryId="q1")
 		log_error.assert_called()
+
+	def test_bin_expr_stays_within_insights_unit_limits(self, _log_error):
+		# Insights rejects bin(1800s): s and m cap at 60, h at 24
+		self.assertEqual(insights_bin_expr(60), "60s")
+		self.assertEqual(insights_bin_expr(300), "5m")
+		self.assertEqual(insights_bin_expr(1800), "30m")
+		self.assertEqual(insights_bin_expr(10800), "30m")
+		self.assertEqual(insights_bin_expr(21600), "30m")
 
 	def test_half_hour_timezone_buckets(self, _log_error):
 		timegrain = 10800
