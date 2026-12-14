@@ -1301,6 +1301,7 @@ class Server(BaseServer):
 		agent_password: DF.Password | None
 		auto_add_storage_max: DF.Int
 		auto_add_storage_min: DF.Int
+		cloudwatch_agent_installed: DF.Check
 		cluster: DF.Link | None
 		database_name: DF.Data | None
 		database_security_group: DF.Data | None
@@ -1500,6 +1501,31 @@ class Server(BaseServer):
 		agent = Agent(self.proxy_server, server_type="Proxy Server")
 		agent.new_server(self.name)
 
+	@frappe.whitelist()
+	def install_cloudwatch_agent(self):
+		frappe.enqueue_doc(self.doctype, self.name, "_install_cloudwatch_agent", queue="long", timeout=1200)
+
+	def _install_cloudwatch_agent(self):
+		nginx_timed_log_path = frappe.db.get_single_value("Press Settings", "cloudwatch_nginx_log_path") or ""
+		try:
+			ansible = Ansible(
+				playbook="cloudwatch_agent.yml",
+				server=self,
+				user=self._ssh_user(),
+				port=self._ssh_port(),
+				variables={
+					"server": self.name,
+					"nginx_timed_log_path": nginx_timed_log_path,
+				},
+			)
+			play = ansible.run()
+			if play.status == "Success":
+				self.db_set("cloudwatch_agent_installed", 1)
+			else:
+				log_error("CloudWatch Agent Install Error", server=self.name)
+		except Exception:
+			log_error("CloudWatch Agent Install Exception", server=self.as_dict())
+
 	def _setup_server(self):
 		# agent_password = self.get_password("agent_password")
 		# agent_repository_url = self.get_agent_repository_url()
@@ -1560,6 +1586,14 @@ class Server(BaseServer):
 				self.ip = instance["public_ip_address"]
 				self.private_ip = instance["private_dns_name"]
 				self.security_group = instance["security_groups"][0]["group_id"]
+				frappe.enqueue_doc(
+					self.doctype,
+					self.name,
+					"_install_cloudwatch_agent",
+					queue="long",
+					timeout=1200,
+					enqueue_after_commit=True,
+				)
 			else:
 				self.status = "Broken"
 				failed_tasks = frappe.get_all(

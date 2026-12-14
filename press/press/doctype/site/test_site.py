@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import typing
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import frappe
+import requests
 import responses
 from frappe.model.naming import make_autoname
 
@@ -25,7 +26,7 @@ from press.press.doctype.remote_file.test_remote_file import (
 	create_test_remote_file,
 )
 from press.press.doctype.server.server import BaseServer, Server
-from press.press.doctype.site.site import Site, process_rename_site_job_update
+from press.press.doctype.site.site import Site, probe_site, process_rename_site_job_update
 from press.telegram_utils import Telegram
 from press.utils import get_current_team
 
@@ -521,3 +522,29 @@ class TestSite(unittest.TestCase):
 		self.assertEqual(site.apps[0].app, "frappe")
 		self.assertEqual(site.apps[1].app, "erpnext")
 		self.assertEqual(site.apps[2].app, "crm")
+
+
+class TestProbeSite(unittest.TestCase):
+	def test_probe_site_up_on_2xx_and_3xx(self):
+		for code in (200, 204, 301, 302):
+			with patch("press.press.doctype.site.site.requests.get", return_value=MagicMock(status_code=code)):
+				self.assertEqual(probe_site("https://a.test"), (True, str(code)))
+
+	def test_probe_site_down_on_5xx_and_exception(self):
+		with patch("press.press.doctype.site.site.requests.get", return_value=MagicMock(status_code=502)):
+			self.assertEqual(probe_site("https://a.test"), (False, "502"))
+		with patch(
+			"press.press.doctype.site.site.requests.get",
+			side_effect=requests.exceptions.ConnectTimeout("t/o"),
+		):
+			up, detail = probe_site("https://a.test")
+			self.assertFalse(up)
+			self.assertIn("t/o", detail)
+
+	def test_probe_site_sends_user_agent(self):
+		with patch(
+			"press.press.doctype.site.site.requests.get", return_value=MagicMock(status_code=200)
+		) as g:
+			probe_site("https://a.test", user_agent="PressUptimeProbe/1.0")
+			self.assertEqual(g.call_args.kwargs["headers"]["User-Agent"], "PressUptimeProbe/1.0")
+			self.assertEqual(g.call_args.kwargs["timeout"], 5)

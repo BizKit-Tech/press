@@ -40,6 +40,7 @@
   "networking_section",
   "ip",
   "instance_id",
+  "cloudwatch_agent_installed",
   "security_group",
   "column_break_3",
   "private_ip",
@@ -571,6 +572,13 @@
    "label": "Instance ID"
   },
   {
+   "default": "0",
+   "fieldname": "cloudwatch_agent_installed",
+   "fieldtype": "Check",
+   "label": "CloudWatch Agent Installed",
+   "read_only": 1
+  },
+  {
    "fieldname": "database_name",
    "fieldtype": "Data",
    "label": "Database Name",
@@ -654,7 +662,7 @@
   }
  ],
  "links": [],
- "modified": "2026-04-07 18:45:11.752693",
+ "modified": "2026-11-27 11:52:56.090255",
  "modified_by": "Administrator",
  "module": "Press",
  "name": "Server",

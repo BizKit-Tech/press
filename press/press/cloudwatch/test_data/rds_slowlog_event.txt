@@ -1,0 +1,6 @@
+# Time: 241125 10:00:00
+# User@Host: _abc123[_abc123] @  [10.0.1.5]
+# Thread_id: 12  Schema: _abc123  QC_hit: No
+# Query_time: 2.500000  Lock_time: 0.000100  Rows_sent: 1  Rows_examined: 1000
+SET timestamp=1732528800;
+SELECT * FROM `tabSales Invoice` WHERE customer = 'X';

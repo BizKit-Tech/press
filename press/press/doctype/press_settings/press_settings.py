@@ -43,6 +43,7 @@ class PressSettings(Document):
 		build_directory: DF.Data | None
 		build_server: DF.Link | None
 		central_migration_server: DF.Link | None
+		cloudwatch_nginx_log_path: DF.Data | None
 		certbot_directory: DF.Data
 		clone_directory: DF.Data | None
 		cluster: DF.Link | None
