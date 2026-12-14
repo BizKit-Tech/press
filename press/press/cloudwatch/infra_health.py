@@ -19,7 +19,7 @@ from press.api.analytics import get_rounded_boundaries
 from press.press.cloudwatch.insights import (
 	InsightsQuery,
 	build_labels,
-	insights_bin,
+	insights_bin_expr,
 	label_index,
 	quote_list,
 	run_queries,
@@ -110,7 +110,7 @@ def _nginx_health(ctx: CloudWatchContext, start, end, timegrain: int) -> tuple[d
 		f"parse @message /{NGINX_PATTERN}/"
 		f" | filter host in {quote_list(ctx.res.hosts)} and uri != {_quote(PING_PATH)}"
 		' | fields concat(substr(status, 0, 1), "xx") as cls'
-		f" | stats count(*) as c by bin({insights_bin(timegrain)}s) as t, cls"
+		f" | stats count(*) as c by bin({insights_bin_expr(timegrain)}) as t, cls"
 	)
 	(rows,) = run_queries(
 		ctx.logs,
