@@ -92,6 +92,21 @@ class TestCloudWatchClient(FrappeTestCase):
 		res = get_site_resources(site.name)
 		self.assertEqual(res.hosts, [site.name, "shop.example.com"])
 
+	def test_hosts_include_site_url_host(self):
+		# nginx logs $host, which is the site_url's domain when the site name is an internal label
+		site, _, _ = self._site()
+		frappe.db.set_value("Site", site.name, "site_url", "https://ERP.Example.com:443/app")
+		self.assertEqual(get_site_resources(site.name).hosts, [site.name, "erp.example.com"])
+
+		frappe.db.set_value("Site", site.name, "site_url", f"https://{site.name}/")
+		self.assertEqual(get_site_resources(site.name).hosts, [site.name])
+
+		frappe.db.set_value("Site", site.name, "site_url", "shop.example.com")
+		self.assertEqual(get_site_resources(site.name).hosts, [site.name, "shop.example.com"])
+
+		frappe.db.set_value("Site", site.name, "site_url", "not a url")
+		self.assertEqual(get_site_resources(site.name).hosts, [site.name])
+
 	def test_instance_id_falls_back_to_virtual_machine(self):
 		site, server, _ = self._site()
 		vm = create_test_virtual_machine()
