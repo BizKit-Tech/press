@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
+from urllib.parse import urlparse
 
 import boto3
 import frappe
@@ -60,11 +61,19 @@ def uses_cloudwatch(site: str) -> bool:
 	return bool(frappe.db.get_value("Server", server, "cloudwatch_agent_installed"))
 
 
+def _url_host(url: str | None) -> str | None:
+	"""Lower-cased host of ``url`` without the port, or None if it has none. Accepts a bare domain."""
+	if not url or not url.strip():
+		return None
+	url = url.strip()
+	host = urlparse(url if "://" in url else f"//{url}").hostname
+	return host if host and not any(c.isspace() for c in host) else None
+
+
 def get_site_resources(site: str) -> SiteResources:
-	server_name, database_name = frappe.db.get_value("Site", site, ["server", "database_name"]) or (
-		None,
-		None,
-	)
+	server_name, database_name, site_url = frappe.db.get_value(
+		"Site", site, ["server", "database_name", "site_url"]
+	) or (None, None, None)
 	if not server_name:
 		frappe.throw(f"Site {site} has no server", frappe.ValidationError)
 	server = frappe.db.get_value(
@@ -78,8 +87,13 @@ def get_site_resources(site: str) -> SiteResources:
 	if not instance_id and server.virtual_machine:
 		instance_id = frappe.db.get_value("Virtual Machine", server.virtual_machine, "instance_id")
 
+	# nginx logs $host: the site name, its Site Domains, and site_url's domain, which is the real
+	# address when the site name is only an internal label
 	domains = frappe.get_all("Site Domain", filters={"site": site}, pluck="domain", order_by="creation asc")
-	hosts = [site, *[domain for domain in domains if domain != site]]
+	hosts = [site]
+	for host in [_url_host(site_url), *domains]:
+		if host and host not in hosts:
+			hosts.append(host)
 
 	rds_identifier = None
 	if server.database_server:

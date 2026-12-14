@@ -20,7 +20,7 @@ from press.api.analytics import get_rounded_boundaries, normalize_datasets
 from press.press.cloudwatch.insights import (
 	InsightsQuery,
 	build_labels,
-	insights_bin,
+	insights_bin_expr,
 	label_index,
 	quote_list,
 	run_queries,
@@ -73,7 +73,7 @@ def get_usage(ctx: CloudWatchContext, type: str, timezone: str, timespan: int, t
 	query = (
 		f"filter {_monitor_filter(ctx.res.site, type)}"
 		" | stats count(duration) as count, sum(duration) as duration, max(request.counter) as max"
-		f" by bin({insights_bin(timegrain)}s) as t"
+		f" by bin({insights_bin_expr(timegrain)}) as t"
 	)
 	(rows,) = _run(ctx, InsightsQuery(ctx.res.monitor_log_group, query, start, end))
 	if rows is None:
@@ -156,7 +156,7 @@ def _stacked_top10(
 	round2 = (
 		f"{round2_filter}"
 		f" | stats {count_expr} as c, sum({duration_expr}) as s"
-		f" by bin({insights_bin(timegrain)}s) as t, {group_field}"
+		f" by bin({insights_bin_expr(timegrain)}) as t, {group_field}"
 	)
 	(rows,) = _run(ctx, InsightsQuery(log_group, round2, start, end))
 	if rows is None:
