@@ -144,8 +144,9 @@ def get_analytics(site: str, timezone: str, duration: str) -> dict:
 			"usage_counter": [{"value": r.max, "date": r.date} for r in request_data],
 			"request_count": [{"value": r.count, "date": r.date} for r in request_data],
 			"request_cpu_time": [{"value": r.duration, "date": r.date} for r in request_data],
-			"uptime": (results["uptime"] + [{}] * 60)[:60],
-			"homepage_uptime": (results["homepage"] + [{}] * 60)[:60],
+			# full series, newest slot included; padding to 60 would cut the 1h/6h/15d tails
+			"uptime": results["uptime"],
+			"homepage_uptime": results["homepage"],
 			"plan_limit": plan_limit,
 		}, ctx.errors
 

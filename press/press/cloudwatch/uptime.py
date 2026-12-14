@@ -142,4 +142,5 @@ def get_uptime(
 	if points is None:
 		return []
 	series = _series(labels, points.get("uptime", {}), timegrain, 1)
-	return [row for row in series if row.value is not None]
+	# keep empty slots so every bar covers the same span; [] when nothing was probed at all
+	return series if any(row.value is not None for row in series) else []

@@ -1,31 +1,37 @@
 <template>
 	<div
-		v-if="!data || data[0].date === undefined"
+		v-if="!data?.length || data[0].date === undefined"
 		class="flex h-5/6 items-center justify-center"
 	>
 		<div class="text-base text-gray-700">No data</div>
 	</div>
-	<div v-else class="mx-4 mt-8" v-for="type in uptimeTypes" :key="type.key">
-		<div class="flex h-10 justify-between">
+	<div v-else class="flex flex-col px-3 pt-5">
+		<div v-for="type in uptimeTypes" :key="type.key" class="flex h-32 gap-0.5">
 			<div
 				v-for="d in data"
 				:key="d.date"
-				class="w-1.5 rounded"
-				:class="[
-					d[type.key] === undefined
-						? 'bg-white'
-						: d[type.key] === 1
-						? 'bg-green-500'
-						: d[type.key] === 0
-						? 'bg-red-500'
-						: 'bg-yellow-500'
-				]"
+				class="min-w-0 flex-1 rounded-sm"
+				:class="barColor(d[type.key])"
 				:title="
 					typeof d[type.key] === 'number'
 						? `${formatDate(d.date)} | Uptime: ${(d[type.key] * 100).toFixed(2)}%`
 						: ''
 				"
 			></div>
+		</div>
+		<div class="mt-2 flex justify-between text-sm text-gray-600">
+			<span>{{ durationLabel ? `${durationLabel} ago` : '' }}</span>
+			<span>Now</span>
+		</div>
+		<div class="mt-3 flex gap-4 text-base text-gray-700">
+			<div
+				v-for="item in legend"
+				:key="item.label"
+				class="flex items-center gap-1.5"
+			>
+				<span class="h-3 w-3 rounded-sm" :class="item.color"></span>
+				{{ item.label }}
+			</div>
 		</div>
 	</div>
 </template>
@@ -34,29 +40,28 @@
 import { DateTime } from 'luxon';
 export default {
 	name: 'SiteUptime',
-	props: ['data', 'loading'],
+	props: ['data', 'loading', 'durationLabel'],
+	data() {
+		return {
+			legend: [
+				{ label: 'Up', color: 'bg-green-500' },
+				{ label: 'Partly up', color: 'bg-amber-500' },
+				{ label: 'Down', color: 'bg-red-500' }
+			]
+		};
+	},
 	computed: {
 		uptimeTypes() {
 			return [{ key: 'value', label: 'Web' }];
-		},
-		subtitle() {
-			if (!this.data) return '';
-
-			let total = 0;
-			let i = 0;
-			for (; i < this.data.length; i++) {
-				// there could be empty objects at the end of the array
-				// so we don't have to count them
-				if (typeof this.data[i].value !== 'number') break;
-
-				total += this.data[i].value;
-			}
-			const average = ((total / i) * 100).toFixed(2);
-
-			return !isNaN(average) ? `Average: ${average}%` : '';
 		}
 	},
 	methods: {
+		barColor(value) {
+			if (typeof value !== 'number') return 'bg-gray-100';
+			if (value === 1) return 'bg-green-500';
+			if (value === 0) return 'bg-red-500';
+			return 'bg-amber-500';
+		},
 		formatDate(date) {
 			return DateTime.fromSQL(date).toLocaleString(DateTime.DATETIME_FULL);
 		}

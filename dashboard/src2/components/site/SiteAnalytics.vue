@@ -35,16 +35,28 @@
 				<SiteUptime
 					:data="$resources.analytics?.data?.uptime"
 					:loading="$resources.analytics.loading"
+					:duration-label="durationLabel"
 					class="h-[15.55rem] p-2 pb-3"
 				/>
+				<template #action>
+					<span class="text-lg text-gray-700">
+						{{ averageUptime($resources.analytics?.data?.uptime) }}
+					</span>
+				</template>
 			</AnalyticsCard>
 
 			<AnalyticsCard v-if="usesCloudWatch" title="Homepage Availability">
 				<SiteUptime
 					:data="homepageUptimeData"
 					:loading="$resources.analytics.loading"
+					:duration-label="durationLabel"
 					class="h-[15.55rem] p-2 pb-3"
 				/>
+				<template #action>
+					<span class="text-lg text-gray-700">
+						{{ averageUptime(homepageUptimeData) }}
+					</span>
+				</template>
 			</AnalyticsCard>
 
 			<AnalyticsCard title="Requests">
@@ -444,6 +456,9 @@ export default {
 		}
 	},
 	computed: {
+		durationLabel() {
+			return this.durationOptions.find(o => o.value === this.duration)?.label;
+		},
 		homepageUptimeData() {
 			// the Elasticsearch path returns [], which SiteUptime can't handle
 			let data = this.$resources.analytics.data?.homepage_uptime;
@@ -638,6 +653,14 @@ export default {
 		}
 	},
 	methods: {
+		averageUptime(data) {
+			const values = (data || [])
+				.map(d => d.value)
+				.filter(v => typeof v === 'number');
+			if (!values.length) return '';
+			const average = values.reduce((a, b) => a + b, 0) / values.length;
+			return `${(average * 100).toFixed(1)}%`;
+		},
 		// [timestamp, value] pairs of a series, skipping missing (null) points
 		toPoints(key) {
 			let series = this.$resources.infrastructureHealth.data?.[key];

@@ -208,8 +208,8 @@ class TestDispatch(_ChartPatched):
 		self.assertEqual(set(result), ANALYTICS_KEYS)
 		for key in ("usage_counter", "request_count", "request_cpu_time"):
 			self.assertEqual(result[key], [])
-		self.assertEqual(result["uptime"], [{}] * 60)
-		self.assertEqual(result["homepage_uptime"], [{}] * 60)
+		self.assertEqual(result["uptime"], [])
+		self.assertEqual(result["homepage_uptime"], [])
 
 		self.assertEqual(
 			dispatch.get_infrastructure_health(SITE, TIMEZONE, "7d"), empty_infrastructure_health()
@@ -274,8 +274,8 @@ class TestDispatchAwsFailure(FrappeTestCase):
 		self.assertEqual(set(result), ANALYTICS_KEYS)
 		for key in ("usage_counter", "request_count", "request_cpu_time"):
 			self.assertEqual(result[key], [])
-		self.assertEqual(result["uptime"], [{}] * 60)
-		self.assertEqual(result["homepage_uptime"], [{}] * 60)
+		self.assertEqual(result["uptime"], [])
+		self.assertEqual(result["homepage_uptime"], [])
 		self._assert_logged_from_main_thread()
 		self.assertEqual(sorted(self._titles()), [METRICS_FAILED, METRICS_FAILED, INSIGHTS_START_FAILED])
 		self.assertIsNone(frappe.cache().get_value(f"cloudwatch:analytics:{SITE}:1h:{TIMEZONE}"))

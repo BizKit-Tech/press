@@ -194,6 +194,15 @@ class TestGetUptime(TestCase):
 			self.assertEqual(get_uptime(ctx, "ProbeSuccess", "UTC", 600, 300), [])
 		self.assertEqual([title for title, _ in ctx.errors], ["CloudWatch GetMetricData failed"])
 
+	def test_get_uptime_without_points_returns_empty(self):
+		cloudwatch = MagicMock()
+		cloudwatch.get_metric_data.return_value = {
+			"MetricDataResults": [{"Id": "uptime", "Timestamps": [], "Values": []}]
+		}
+		ctx = CloudWatchContext(res=uptime_resources(), logs=MagicMock(), cloudwatch=cloudwatch)
+		with patch(f"{MODULE}.get_rounded_boundaries", return_value=(START, END)):
+			self.assertEqual(get_uptime(ctx, "ProbeSuccess", "UTC", 600, 300), [])
+
 	def test_homepage_probe_deadline_leaves_headroom(self):
 		with (
 			patch(f"{MODULE}.get_probe_targets", return_value=[]),
@@ -231,7 +240,11 @@ class TestGetUptime(TestCase):
 
 		self.assertEqual(
 			[(r.date, r.value) for r in rows],
-			[(datetime(2026, 1, 1, 0, 0), 1.0), (datetime(2026, 1, 1, 0, 5), 0.5)],
+			[
+				(datetime(2026, 1, 1, 0, 0), 1.0),
+				(datetime(2026, 1, 1, 0, 5), 0.5),
+				(datetime(2026, 1, 1, 0, 10), None),
+			],
 		)
 		query = cloudwatch.get_metric_data.call_args.kwargs["MetricDataQueries"][0]["MetricStat"]
 		self.assertEqual(query["Stat"], "Average")
